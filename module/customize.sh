@@ -47,16 +47,25 @@ zygisk_provider=""
 has_root=0
 has_provider=0
 
-if [ -n "$MAGISK_VER_CODE" ] || [ -d /data/adb/magisk ]; then
-  root_solution="Magisk"
-  has_root=1
-fi
-if [ -d /data/adb/ksu ]; then
+# The installer exports these; they are authoritative. Directory probing is only
+# a fallback because /data/adb/ap etc. can exist on other root solutions.
+if [ "$KSU" = "true" ]; then
   root_solution="KernelSU"
   has_root=1
-fi
-if [ -d /data/adb/ap ]; then
+elif [ "$APATCH" = "true" ]; then
   root_solution="APatch"
+  has_root=1
+elif [ -n "$MAGISK_VER_CODE" ]; then
+  root_solution="Magisk"
+  has_root=1
+elif [ -d /data/adb/ksu ]; then
+  root_solution="KernelSU"
+  has_root=1
+elif [ -d /data/adb/ap ]; then
+  root_solution="APatch"
+  has_root=1
+elif [ -d /data/adb/magisk ]; then
+  root_solution="Magisk"
   has_root=1
 fi
 
