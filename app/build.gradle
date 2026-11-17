@@ -318,6 +318,7 @@ description=Enable screenshots and screen recording in apps that normally block 
                 throw new GradleException("missing ${customizeSh}")
             }
             add('customize.sh', customizeSh.bytes)
+        add('sepolicy.rule', rootProject.file('module/sepolicy.rule').bytes)
             abis.each { abi ->
                 def so = new File(zygiskWorkDir, "native/${abi}/libdisableflagsecure.so")
                 if (!so.isFile()) {

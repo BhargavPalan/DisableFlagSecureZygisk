@@ -30,19 +30,13 @@ void _checkFailed(const char* expr, int line, const char* file) {
   abort();
 }
 
-// keep track of the failures we already saw to avoid spamming with duplicates
-thread_local std::set<std::pair<int, const char*>> weak_failures;
-
 // Helper for the default SLICER_WEAK_CHECK() policy
 //
-// TODO: implement a modal switch (abort/continue)
+// NOTE: the original de-duplicated with a thread_local std::set; TLS relocations are
+// not supported by ReZygisk's custom module loader, so duplicates are simply printed.
 //
 void _weakCheckFailed(const char* expr, int line, const char* file) {
-  auto failure_id = std::make_pair(line, file);
-  if (weak_failures.find(failure_id) == weak_failures.end()) {
-    printf("\nSLICER_WEAK_CHECK failed [%s] at %s:%d\n\n", expr, file, line);
-    weak_failures.insert(failure_id);
-  }
+  printf("\nSLICER_WEAK_CHECK failed [%s] at %s:%d\n\n", expr, file, line);
 }
 
 // Prints a formatted message and aborts

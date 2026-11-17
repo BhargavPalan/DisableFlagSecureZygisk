@@ -47,17 +47,9 @@ public final class Chain {
     }
 
     private Object invoke(Object[] newArgs) throws Throwable {
-        Object[] fullArgs;
-        if (isStatic) {
-            fullArgs = newArgs;
-        } else {
-            // The LSPlant backup method is static but keeps `this` as its first parameter.
-            fullArgs = new Object[newArgs.length + 1];
-            fullArgs[0] = thisObject;
-            System.arraycopy(newArgs, 0, fullArgs, 1, newArgs.length);
-        }
         try {
-            return backup.invoke(null, fullArgs);
+            // LSPlant hands back the original as a regular Method: instance methods are invoked on `this`.
+            return backup.invoke(isStatic ? null : thisObject, newArgs);
         } catch (InvocationTargetException e) {
             Throwable cause = e.getCause();
             throw cause != null ? cause : e;

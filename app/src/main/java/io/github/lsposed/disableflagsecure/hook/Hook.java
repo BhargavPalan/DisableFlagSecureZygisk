@@ -39,6 +39,10 @@ public final class Hook {
             if (backup == null) {
                 throw new IllegalStateException("failed to hook " + method);
             }
+            try {
+                backup.setAccessible(true);
+            } catch (Throwable ignored) {
+            }
             context.backup = backup;
             return this;
         }
