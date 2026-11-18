@@ -324,6 +324,7 @@ description=Enable screenshots and screen recording in apps that normally block 
             add('customize.sh', customizeSh.bytes)
         add('sepolicy.rule', rootProject.file('module/sepolicy.rule').bytes)
         add('action.sh', rootProject.file('module/action.sh').bytes)
+        add('loadreport.sh', rootProject.file('module/loadreport.sh').bytes)
             abis.each { abi ->
                 def so = new File(zygiskWorkDir, "native/${abi}/libdisableflagsecure.so")
                 if (!so.isFile()) {

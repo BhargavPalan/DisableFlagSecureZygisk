@@ -113,6 +113,11 @@ The module is built to stay out of the way:
 In KernelSU/APatch/Magisk, tap the module's **Action** button for a read-only health report
 (active / safe mode, failed-boot counters, recent module log lines).
 
+## Load report
+Run `su -c sh /data/adb/modules/disableflagsecure/loadreport.sh` for a 9-second, read-only snapshot of the busiest
+processes, the busiest `system_server` threads, pressure stall (CPU/memory/I-O) and the largest swap users.
+It changes nothing; it exists so you can see what is really slowing the phone down.
+
 ## Standalone
 Pure Zygisk module: no LSPosed, no APK, no manager app. The Java hook logic is compiled to dex and
 embedded in the native library. Build with `gradlew :app:buildModule`.

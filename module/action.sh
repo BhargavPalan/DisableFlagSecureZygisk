@@ -13,6 +13,9 @@ fi
 [ -f "$MODDIR/.dfs_compat" ] && echo "Compat errors: $(cat "$MODDIR/.dfs_compat")"
 echo "Android API  : $(getprop ro.build.version.sdk)"
 echo
+echo "Load report (what is using CPU/memory right now):"
+echo "  su -c sh $MODDIR/loadreport.sh"
+echo
 echo "Recent module log:"
 logcat -d -s DisableFlagSecure:V 2>/dev/null | tail -n 8
 [ -z "$(logcat -d -s DisableFlagSecure:V 2>/dev/null | tail -n 1)" ] && echo "(log buffer rotated - reboot to see boot messages)"
