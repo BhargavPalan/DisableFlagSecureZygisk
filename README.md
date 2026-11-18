@@ -116,6 +116,7 @@ In KernelSU/APatch/Magisk, tap the module's **Action** button for a read-only he
 ## Load report
 Run `su -c sh /data/adb/modules/disableflagsecure/loadreport.sh` for a 9-second, read-only snapshot of the busiest
 processes, the busiest `system_server` threads, pressure stall (CPU/memory/I-O) and the largest swap users.
+Add `battery` (`... loadreport.sh battery`) to also list the biggest battery drains since the last charge.
 It changes nothing; it exists so you can see what is really slowing the phone down.
 
 ## Standalone
