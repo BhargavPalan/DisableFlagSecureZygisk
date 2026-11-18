@@ -334,37 +334,35 @@ public class DisableFlagSecure {
         Hook.deoptimize(method);
     }
 
+    // Depth counter of "surface creation" frames on the current thread. isSecureLocked() is
+    // called very often (every window, every layout pass), so instead of walking the stack
+    // to see whether we are inside surface creation, the (rare) creation methods set this.
+    private static final ThreadLocal<int[]> SURFACE_CREATION = ThreadLocal.withInitial(() -> new int[1]);
+
     private void hookWindowState(ClassLoader classLoader) throws ClassNotFoundException, NoSuchMethodException {
         var windowStateClazz = classLoader.loadClass("com.android.server.wm.WindowState");
-        var systemServerCl = windowStateClazz.getClassLoader();
-        var isSecureLockedMethod = windowStateClazz.getDeclaredMethod("isSecureLocked");
-        hookE(isSecureLockedMethod).intercept(chain -> {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                var walker = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
-                var match = walker.walk(frames -> frames
-                        .anyMatch(frame -> frame.getDeclaringClass() != null &&
-                                frame.getDeclaringClass().getClassLoader() == systemServerCl &&
-                                (frame.getMethodName().equals("setInitialSurfaceControlProperties") ||
-                                        frame.getMethodName().equals("createSurfaceLocked"))));
-                if (match) return chain.proceed();
-            } else {
-                var stackTrace = new Throwable().getStackTrace();
-                for (var frame : stackTrace) {
-                    var name = frame.getMethodName();
-                    try {
-                        if ((name.equals("setInitialSurfaceControlProperties") ||
-                                name.equals("createSurfaceLocked")) &&
-                                classLoader.loadClass(frame.getClassName()).getClassLoader() == systemServerCl) {
-                            return chain.proceed();
-                        }
-                    } catch (ClassNotFoundException ignored) {
-                    }
-                }
-            }
-            return false;
-        });
-    }
 
+        Hooker creationMarker = chain -> {
+            int[] depth = SURFACE_CREATION.get();
+            depth[0]++;
+            try {
+                return chain.proceed();
+            } finally {
+                depth[0]--;
+            }
+        };
+        // Both are optional across Android versions; whichever exists marks creation.
+        try {
+            hookMethods(classLoader.loadClass("com.android.server.wm.WindowStateAnimator"),
+                    creationMarker, "createSurfaceLocked");
+        } catch (ClassNotFoundException ignored) {
+        }
+        hookMethods(windowStateClazz, creationMarker, "setInitialSurfaceControlProperties");
+
+        var isSecureLockedMethod = windowStateClazz.getDeclaredMethod("isSecureLocked");
+        hookE(isSecureLockedMethod).intercept(chain ->
+                SURFACE_CREATION.get()[0] > 0 ? chain.proceed() : false);
+    }
     private void hookScreenCapture(ClassLoader classLoader) throws ClassNotFoundException, NoSuchFieldException {
         Class<?> screenCaptureClazz;
         Class<?> captureArgsClazz;

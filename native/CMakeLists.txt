@@ -7,6 +7,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 get_filename_component(EXT "${CMAKE_CURRENT_SOURCE_DIR}/external" ABSOLUTE)
 
+# ---- size/speed: optimize for size, thin LTO, drop everything but the Zygisk entry points ----
+set(CMAKE_C_FLAGS_RELEASE "-Os -DNDEBUG")
+set(CMAKE_CXX_FLAGS_RELEASE "-Os -DNDEBUG")
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+add_compile_options(-fvisibility-inlines-hidden)
+
 # ---- Dobby (inline hooker for LSPlant), LSPosed fork ----
 # Near branch trampoline crashes on Android 15+ arm64 (see LSPlant commit history);
 # the fork forces it back on for x86 only, which is fine (emulators).
@@ -70,7 +76,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 )
 
 # NOTE: no -fvisibility=hidden: zygisk_module_entry (REGISTER_ZYGISK_MODULE) must stay
-# default-visible for the Zygisk loader to dlsym it.
+# default-visible; exports.map then trims the dynamic symbol table to the entry points.
 target_compile_options(${PROJECT_NAME} PRIVATE
         -Wno-invalid-offsetof
 )
@@ -85,4 +91,8 @@ target_link_libraries(${PROJECT_NAME} PRIVATE dobby ${LOG_LIB} ${Z_LIB})
 target_link_options(${PROJECT_NAME} PRIVATE
         -Wl,--pack-dyn-relocs=none
         -Wl,-z,nopack-relative-relocs
+        -Wl,--gc-sections
+        -Wl,--icf=all
+        -Wl,--exclude-libs,ALL
+        -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map
 )

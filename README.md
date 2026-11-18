@@ -92,22 +92,44 @@ Not covered: apps polling the media store / file observers for new images in the
   `.dfs_safe`, `.dfs_fail`, `.dfs_compat`, `.dfs_pending` and `.dfs_bad` from the
   module directory
 
+## Performance & footprint
+The module is built to stay out of the way:
+
+- **App launches:** every app spawn costs one string compare. Out-of-scope processes (everything
+  except `system` on Android 14+) never touch the disk, the log or LSPlant, and the library is
+  unloaded from them again.
+- **No dead work:** SystemUI / `com.miui.screenshot` are only loaded on Android 13 and below, where
+  they actually need a hook. On Android 14+ all hooks live in `system_server`.
+- **Hot path:** `WindowState.isSecureLocked()` runs for every window on every layout pass. It used to
+  walk the stack each call; it now reads a per-thread flag set by the rarely-called surface-creation
+  methods, with identical results.
+- **Memory:** ART's internal symbols are read on demand from the xz-compressed `.gnu_debugdata` of
+  `libart.so` and freed right after LSPlant initialises (nothing is indexed or kept).
+- **Size:** `-Os` + thin LTO + `--gc-sections` + a one-symbol export table; the zip is ~0.8 MB.
+- **Loader-friendly:** no RELR/TLS relocations, so it also loads under ReZygisk/BreZygisk's custom
+  ELF loader (not just the system linker).
+
+## Action button
+In KernelSU/APatch/Magisk, tap the module's **Action** button for a read-only health report
+(active / safe mode, failed-boot counters, recent module log lines).
+
+## Standalone
+Pure Zygisk module: no LSPosed, no APK, no manager app. The Java hook logic is compiled to dex and
+embedded in the native library. Build with `gradlew :app:buildModule`.
+
 ## Building
 
 ```sh
 # Requires: Android SDK (local.properties sdk.dir), NDK + CMake are auto-installed by AGP
-gradlew :app:assembleRelease        # APK + module zip (finalizedBy packageZygisk)
-gradlew :app:packageZygisk          # just the module zip
+gradlew :app:buildModule            # the installable module zip (no APK)
 ```
 
-Outputs:
-- `app/build/outputs/zygisk/DisableFlagSecure-<version>.zip` — installable Zygisk module
-- `app/build/outputs/apk/release/app-release.apk`
+Output: `app/build/outputs/zygisk/DisableFlagSecure-<version>.zip`
 
 Native build layout:
-- `native/tools/demod.ps1` — de-modularizes LSPlant (C++23 modules) into a single-TU amalgamation
+- `native/tools/demod.ps1` - de-modularizes LSPlant (C++23 modules) into a single-TU amalgamation
   (`native/external/lsplant/generated/lsplant_amalg.cc`). Re-run after updating LSPlant.
-- `native/` — Zygisk entry (`src/main.cpp`), JNI bridge (`src/bridge.cpp`), libart symbol resolver
-  (`src/symbols.cpp`), vendored LSPlant/DexBuilder/Dobby/parallel-hashmap under `external/`.
+- `native/` - Zygisk entry (`src/main.cpp`), JNI bridge (`src/bridge.cpp`), libart symbol resolver
+  (`src/symbols.cpp`), vendored LSPlant/DexBuilder/Dobby/xz-embedded/parallel-hashmap under `external/`.
 - The Java hook logic in `app/src/main/java/...` is compiled by javac, converted to dex by d8 and
   embedded into the `.so` as a C array; it is loaded at process start via `InMemoryDexClassLoader`.

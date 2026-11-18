@@ -301,6 +301,10 @@ description=Enable screenshots and screen recording in apps that normally block 
         def metaInf = rootProject.file('module/META-INF')
         new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(out)).withCloseable { zos ->
             def add = { String name, byte[] data ->
+                // Scripts/policy must be LF-only (a CR breaks the shebang and the sepolicy parser).
+                if (!name.endsWith('.so')) {
+                    data = new String(data, 'UTF-8').replace('\r\n', '\n').getBytes('UTF-8')
+                }
                 zos.putNextEntry(new java.util.zip.ZipEntry(name))
                 zos.write(data)
                 zos.closeEntry()
@@ -319,6 +323,7 @@ description=Enable screenshots and screen recording in apps that normally block 
             }
             add('customize.sh', customizeSh.bytes)
         add('sepolicy.rule', rootProject.file('module/sepolicy.rule').bytes)
+        add('action.sh', rootProject.file('module/action.sh').bytes)
             abis.each { abi ->
                 def so = new File(zygiskWorkDir, "native/${abi}/libdisableflagsecure.so")
                 if (!so.isFile()) {
@@ -331,6 +336,14 @@ description=Enable screenshots and screen recording in apps that normally block 
     }
 }
 
+// Standalone entry point: `gradlew :app:buildModule` builds only the Zygisk zip (no APK).
+tasks.register('buildModule') {
+    group = 'build'
+    description = 'Builds the installable Zygisk module zip (no APK is produced).'
+    dependsOn 'packageZygisk'
+}
+
+// Kept so `assembleRelease` still yields the zip.
 tasks.matching { it.name == 'assembleRelease' }.configureEach {
     finalizedBy 'packageZygisk'
 }

@@ -28,38 +28,46 @@ extern "C" const unsigned int kModuleDexSize;
 // symbols.cpp
 extern void *ResolveArtSymbol(std::string_view symbol_name);
 extern void *ResolveArtSymbolPrefix(std::string_view symbol_prefix);
+extern void ReleaseArtSymbols();
 // bridge.cpp
 extern bool RegisterHookBridgeNatives(JNIEnv *env, jclass hookBridge);
 
 namespace {
 
 // ---- scope (mirrors the original META-INF/xposed/scope.list) ----
-constexpr const char *kScope[] = {
-        "system",
-        "com.android.systemui",
-        "com.flyme.systemuiex",
-        "com.miui.screenshot",
-        "com.oplus.appplatform",
-        "com.oplus.screenshot",
-        "com.oplus.screenrecorder",
+// Entries that have nothing to hook on a given Android version are skipped so those
+// processes never pay for LSPlant + the dex loader.
+struct ScopeEntry {
+    const char *name;
+    int maxSdkExclusive;  // process is in scope only below this API level
 };
 
-bool IsInScope(const std::string &processName) {
-    for (const char *name : kScope) {
-        if (processName == name) return true;
+constexpr ScopeEntry kScope[] = {
+        {"system", 1000},
+        {"com.android.systemui", 34},   // only the pre-U app-side ScreenCapture hook
+        {"com.miui.screenshot", 34},    // only the pre-U app-side ScreenCapture hook
+        {"com.flyme.systemuiex", 1000},
+        {"com.oplus.appplatform", 1000},
+        {"com.oplus.screenshot", 1000},
+        {"com.oplus.screenrecorder", 1000},
+};
+
+// Matches a process nice name (':'-suffix ignored) against the scope without
+// touching the heap. Returns the entry name or nullptr.
+const char *MatchScope(JNIEnv *env, jstring niceName, int sdk) {
+    if (!niceName) return nullptr;
+    jsize len = env->GetStringLength(niceName);
+    if (len <= 0 || len > 64) return nullptr;
+    char buf[64 * 3 + 1];  // worst case: 3 UTF-8 bytes per UTF-16 unit
+    env->GetStringUTFRegion(niceName, 0, len, buf);
+    buf[len] = '\0';
+    char *colon = strchr(buf, ':');
+    if (colon) *colon = '\0';
+    for (const ScopeEntry &e : kScope) {
+        if (sdk < e.maxSdkExclusive && strcmp(buf, e.name) == 0) return e.name;
     }
-    return false;
+    return nullptr;
 }
-
-std::string JStringToString(JNIEnv *env, jstring s) {
-    if (!s) return {};
-    const char *chars = env->GetStringUTFChars(s, nullptr);
-    if (!chars) return {};
-    std::string out(chars);
-    env->ReleaseStringUTFChars(s, chars);
-    return out;
-}
-
 // ---- LSPlant glue ----
 
 void *InlineHooker(void *target, void *hooker) {
@@ -90,6 +98,7 @@ bool InitLsPlant(JNIEnv *env) {
     info.art_symbol_resolver = ResolveArtSymbol;
     info.art_symbol_prefix_resolver = ResolveArtSymbolPrefix;
     bool ok = lsplant::Init(env, info);
+    ReleaseArtSymbols();  // LSPlant resolved everything it needs during Init
     if (!ok) LOGE("lsplant::Init failed");
     return ok;
 }
@@ -257,12 +266,12 @@ bool StartModule(JNIEnv *env, const std::string &pkg, bool isSystemServer) {
 // preAppSpecialize (always root) retries.
 void StartBootWatchdog(std::string moduleDir) {
     std::thread([dir = std::move(moduleDir)] {
-        for (int i = 0; i < 300; i++) {
+        for (int i = 0; i < 150; i++) {
             if (dfs::GetProp("sys.boot_completed") == "1") {
                 dfs::ClearPendingBestEffort(dir);
                 return;
             }
-            sleep(1);
+            sleep(2);
         }
         LOGW("boot did not complete within 300s; keeping failure marker");
     }).detach();
@@ -287,26 +296,26 @@ public:
     void onLoad(zygisk::Api *api, JNIEnv *env) override {
         api_ = api;
         env_ = env;
-        LOGI("zygisk api v%d loaded", ZYGISK_API_VERSION);
+        // Only valid inside onLoad(); resolved once so app spawns do no file I/O.
+        int dirFd = api->getModuleDir();
+        dir_ = dfs::ResolveModuleDir(dirFd);
+        if (dirFd >= 0) close(dirFd);
+        sdk_ = dfs::GetSdkInt();
     }
 
     void preAppSpecialize(zygisk::AppSpecializeArgs *args) override {
-        // Runs for every process with zygote privileges: reconcile the boot
-        // state first so a process spawned after boot completion clears the
-        // pending marker (and resets the failure counter).
-        dfs::State st = dfs::LoadState(dfs::ResolveModuleDir(api_->getModuleDir()));
-        dfs::Reconcile(st);
-        dir_ = st.dir;
-
-        std::string name = JStringToString(env_, args->nice_name);
-        auto pos = name.find(':');
-        if (pos != std::string::npos) name = name.substr(0, pos);
-        inScope_ = IsInScope(name);
-        if (!inScope_) {
+        // Hot path: runs for every app that starts. Out-of-scope apps (practically all
+        // of them) cost one string compare, then the library is unloaded again.
+        const char *name = MatchScope(env_, args->nice_name, sdk_);
+        if (!name) {
             api_->setOption(zygisk::Option::DLCLOSE_MODULE_LIBRARY);
             return;
         }
+        inScope_ = true;
         pkg_ = name;
+
+        dfs::State st = dfs::LoadState(dir_);
+        dfs::Reconcile(st);  // a late-started in-scope process clears the boot marker
         if (st.safe) {
             LOGW("safe mode: not hooking %s", pkg_.c_str());
             api_->setOption(zygisk::Option::DLCLOSE_MODULE_LIBRARY);
@@ -331,8 +340,7 @@ public:
 
     void preServerSpecialize(zygisk::ServerSpecializeArgs *) override {
         pkg_ = "system";
-        dfs::State st = dfs::LoadState(dfs::ResolveModuleDir(api_->getModuleDir()));
-        dir_ = st.dir;
+        dfs::State st = dfs::LoadState(dir_);
         if (st.safe) {
             LOGW("safe mode: staying inert in system_server");
             return;
@@ -367,6 +375,7 @@ public:
 private:
     zygisk::Api *api_ = nullptr;
     JNIEnv *env_ = nullptr;
+    int sdk_ = 0;
     bool inScope_ = false;
     bool booted_ = false;
     std::string pkg_;

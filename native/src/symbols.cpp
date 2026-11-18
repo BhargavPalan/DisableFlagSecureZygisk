@@ -1,5 +1,10 @@
-// Symbol resolver for libart.so (.dynsym via dlsym + .symtab/.dynsym via ELF file parsing).
-// Required by LSPlant InitInfo::art_symbol_resolver / art_symbol_prefix_resolver.
+// Symbol resolver for libart.so, required by LSPlant (InitInfo::art_symbol_resolver /
+// art_symbol_prefix_resolver).
+//
+// Lookup order: exported symbols via dlsym, then the full symbol table. Release ART builds
+// strip .symtab and only ship it xz-compressed in .gnu_debugdata (MiniDebugInfo), so that
+// section is decompressed on demand. Nothing is indexed: the (small) table is scanned per
+// query and ReleaseArtSymbols() frees the buffers as soon as LSPlant is initialised.
 #include <dlfcn.h>
 #include <elf.h>
 #include <fcntl.h>
@@ -8,14 +13,18 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <string_view>
-#include <unordered_map>
-#include <utility>
 #include <vector>
 
 #include <android/log.h>
+
+#define XZ_USE_CRC64
+extern "C" {
+#include "xz.h"
+}
 
 #define LOG_TAG "DisableFlagSecure"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
@@ -41,66 +50,16 @@ bool FindArtLib(ArtLibInfo *out) {
     return out->path[0] != '\0';
 }
 
-#define XZ_USE_CRC64
-extern "C" {
-#include "xz.h"
-}
-
-// Collects symbols from a (possibly decompressed) ELF image held in memory.
-// Prefers the full .symtab; falls back to .dynsym. Returns -1 on a malformed
-// image, 0 when no usable symbol table exists, 1 on success.
-template <typename Ehdr, typename Shdr, typename Sym>
-int CollectSymbols(const uint8_t *map, size_t size, uintptr_t loadBias,
-                   std::unordered_map<std::string, void *> *exact,
-                   std::vector<std::pair<std::string, void *>> *all) {
-    if (size < sizeof(Ehdr)) return -1;
-    auto *ehdr = reinterpret_cast<const Ehdr *>(map);
-    if (memcmp(ehdr->e_ident, ELFMAG, SELFMAG) != 0) return -1;
-    if (ehdr->e_shoff == 0 || ehdr->e_shentsize != sizeof(Shdr)) return 0;
-    if (ehdr->e_shoff + static_cast<size_t>(ehdr->e_shnum) * sizeof(Shdr) > size) return -1;
-    auto *shdrs = reinterpret_cast<const Shdr *>(map + ehdr->e_shoff);
-    const char *strtab = nullptr;
-    const Sym *syms = nullptr;
-    size_t count = 0;
-    for (int pass = 0; pass < 2 && !syms; pass++) {
-        uint32_t want = pass == 0 ? SHT_SYMTAB : SHT_DYNSYM;
-        for (int i = 0; i < ehdr->e_shnum; i++) {
-            if (shdrs[i].sh_type != want) continue;
-            if (shdrs[i].sh_link >= ehdr->e_shnum) continue;
-            if (shdrs[i].sh_offset + shdrs[i].sh_size > size) continue;
-            syms = reinterpret_cast<const Sym *>(map + shdrs[i].sh_offset);
-            count = shdrs[i].sh_size / sizeof(Sym);
-            strtab = reinterpret_cast<const char *>(map + shdrs[shdrs[i].sh_link].sh_offset);
-            break;
-        }
-    }
-    if (!syms || !strtab) return 0;
-    for (size_t i = 0; i < count; i++) {
-        const Sym &sym = syms[i];
-        if (sym.st_shndx == SHN_UNDEF || sym.st_value == 0) continue;
-        const char *name = strtab + sym.st_name;
-        if (!*name) continue;
-        void *addr = reinterpret_cast<void *>(loadBias + static_cast<uintptr_t>(sym.st_value));
-        all->emplace_back(name, addr);
-        exact->emplace(name, addr);
-    }
-    return 1;
-}
-
-// Decompresses the xz stream stored in .gnu_debugdata (MiniDebugInfo).
 bool DecompressXz(const uint8_t *in, size_t inSize, std::vector<uint8_t> *out) {
     xz_crc32_init();
     xz_crc64_init();
     struct xz_dec *dec = xz_dec_init(XZ_DYNALLOC, 1u << 26);
     if (!dec) return false;
-    out->clear();
     out->resize(inSize * 8 + (1u << 20));
     struct xz_buf buf{};
     buf.in = in;
-    buf.in_pos = 0;
     buf.in_size = inSize;
     buf.out = out->data();
-    buf.out_pos = 0;
     buf.out_size = out->size();
     enum xz_ret ret;
     while (true) {
@@ -122,102 +81,151 @@ bool DecompressXz(const uint8_t *in, size_t inSize, std::vector<uint8_t> *out) {
     return true;
 }
 
+// A symbol table located inside an in-memory ELF image.
+template <typename Sym>
+struct Table {
+    const Sym *syms = nullptr;
+    size_t count = 0;
+    const char *str = nullptr;
+    size_t strSize = 0;
+};
+
+// Finds .symtab (preferred) or .dynsym. Bounds-checked: returns false if absent.
 template <typename Ehdr, typename Shdr, typename Sym>
-bool ParseElfFile(const char *path, uintptr_t loadBias,
-                  std::unordered_map<std::string, void *> *exact,
-                  std::vector<std::pair<std::string, void *>> *all) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
-        LOGE("open %s failed", path);
-        return false;
-    }
-    struct stat st{};
-    if (fstat(fd, &st) != 0 || st.st_size < static_cast<off_t>(sizeof(Ehdr))) {
-        close(fd);
-        return false;
-    }
-    auto *map = static_cast<const uint8_t *>(
-            mmap(nullptr, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0));
-    close(fd);
-    if (map == MAP_FAILED) return false;
-
-    bool ok = false;
-    do {
-        auto *ehdr = reinterpret_cast<const Ehdr *>(map);
-        if (memcmp(ehdr->e_ident, ELFMAG, SELFMAG) != 0) break;
-        size_t size = static_cast<size_t>(st.st_size);
-
-        // 1) real .symtab / .dynsym in the file itself
-        int r = CollectSymbols<Ehdr, Shdr, Sym>(map, size, loadBias, exact, all);
-        // Release ART libs only carry .dynsym; the internal symbols LSPlant needs
-        // live in the xz-compressed .gnu_debugdata section.
-        bool haveFullSymtab = false;
-        if (ehdr->e_shoff != 0 && ehdr->e_shentsize == sizeof(Shdr) &&
-            ehdr->e_shoff + static_cast<size_t>(ehdr->e_shnum) * sizeof(Shdr) <= size) {
-            auto *shdrs = reinterpret_cast<const Shdr *>(map + ehdr->e_shoff);
-            for (int i = 0; i < ehdr->e_shnum; i++) {
-                if (shdrs[i].sh_type == SHT_SYMTAB) haveFullSymtab = true;
-            }
-            if (!haveFullSymtab && ehdr->e_shstrndx < ehdr->e_shnum) {
-                const char *shstr = reinterpret_cast<const char *>(
-                        map + shdrs[ehdr->e_shstrndx].sh_offset);
-                for (int i = 0; i < ehdr->e_shnum; i++) {
-                    if (strcmp(shstr + shdrs[i].sh_name, ".gnu_debugdata") != 0) continue;
-                    if (shdrs[i].sh_offset + shdrs[i].sh_size > size) break;
-                    std::vector<uint8_t> dbg;
-                    if (DecompressXz(map + shdrs[i].sh_offset,
-                                     static_cast<size_t>(shdrs[i].sh_size), &dbg)) {
-                        int r2 = CollectSymbols<Ehdr, Shdr, Sym>(dbg.data(), dbg.size(),
-                                                                 loadBias, exact, all);
-                        if (r2 > 0) r = 1;
-                    }
-                    break;
-                }
-            }
+bool FindTable(const uint8_t *base, size_t size, Table<Sym> *out) {
+    if (size < sizeof(Ehdr)) return false;
+    auto *ehdr = reinterpret_cast<const Ehdr *>(base);
+    if (memcmp(ehdr->e_ident, ELFMAG, SELFMAG) != 0) return false;
+    if (ehdr->e_shoff == 0 || ehdr->e_shentsize != sizeof(Shdr)) return false;
+    if (ehdr->e_shoff + static_cast<size_t>(ehdr->e_shnum) * sizeof(Shdr) > size) return false;
+    auto *sh = reinterpret_cast<const Shdr *>(base + ehdr->e_shoff);
+    for (uint32_t want : {static_cast<uint32_t>(SHT_SYMTAB), static_cast<uint32_t>(SHT_DYNSYM)}) {
+        for (int i = 0; i < ehdr->e_shnum; i++) {
+            if (sh[i].sh_type != want || sh[i].sh_link >= ehdr->e_shnum) continue;
+            const Shdr &st = sh[sh[i].sh_link];
+            if (sh[i].sh_offset + sh[i].sh_size > size || st.sh_offset + st.sh_size > size) continue;
+            out->syms = reinterpret_cast<const Sym *>(base + sh[i].sh_offset);
+            out->count = sh[i].sh_size / sizeof(Sym);
+            out->str = reinterpret_cast<const char *>(base + st.sh_offset);
+            out->strSize = st.sh_size;
+            return true;
         }
-        ok = r > 0;
-    } while (false);
-
-    munmap(const_cast<uint8_t *>(map), st.st_size);
-    return ok;
+    }
+    return false;
 }
-std::unordered_map<std::string, void *> g_exact;
-std::vector<std::pair<std::string, void *>> g_all;
-bool g_loaded = false;
-void *g_artHandle = nullptr;
 
-void LoadSymbols() {
-    if (g_loaded) return;
-    g_loaded = true;
+// Locates the xz stream in .gnu_debugdata, if the image has one.
+template <typename Ehdr, typename Shdr>
+bool FindDebugData(const uint8_t *base, size_t size, const uint8_t **data, size_t *len) {
+    auto *ehdr = reinterpret_cast<const Ehdr *>(base);
+    if (ehdr->e_shoff == 0 || ehdr->e_shstrndx >= ehdr->e_shnum) return false;
+    auto *sh = reinterpret_cast<const Shdr *>(base + ehdr->e_shoff);
+    const Shdr &names = sh[ehdr->e_shstrndx];
+    if (names.sh_offset + names.sh_size > size) return false;
+    const char *shstr = reinterpret_cast<const char *>(base + names.sh_offset);
+    for (int i = 0; i < ehdr->e_shnum; i++) {
+        if (sh[i].sh_name >= names.sh_size) continue;
+        if (strcmp(shstr + sh[i].sh_name, ".gnu_debugdata") != 0) continue;
+        if (sh[i].sh_offset + sh[i].sh_size > size) return false;
+        *data = base + sh[i].sh_offset;
+        *len = static_cast<size_t>(sh[i].sh_size);
+        return true;
+    }
+    return false;
+}
+
+template <typename Sym>
+void *Lookup(const Table<Sym> &t, uintptr_t bias, std::string_view key, bool prefix) {
+    for (size_t i = 0; i < t.count; i++) {
+        const Sym &s = t.syms[i];
+        if (s.st_shndx == SHN_UNDEF || s.st_value == 0 || s.st_name >= t.strSize) continue;
+        const char *name = t.str + s.st_name;
+        bool hit = prefix ? strncmp(name, key.data(), key.size()) == 0
+                          : (name[0] == key[0] && strncmp(name, key.data(), key.size()) == 0 &&
+                             name[key.size()] == '\0');
+        if (hit) return reinterpret_cast<void *>(bias + static_cast<uintptr_t>(s.st_value));
+    }
+    return nullptr;
+}
+
+struct Loaded {
+    bool tried = false;
+    bool is64 = false;
+    uintptr_t bias = 0;
+    uint8_t *map = nullptr;  // mmap of libart.so, when symbols are read from the file itself
+    size_t mapSize = 0;
+    std::vector<uint8_t> debug;  // decompressed .gnu_debugdata
+    Table<Elf64_Sym> t64;
+    Table<Elf32_Sym> t32;
+    bool ok = false;
+} g;
+
+template <typename Ehdr, typename Shdr, typename Sym>
+bool Build(Table<Sym> *table, const uint8_t *base, size_t size) {
+    // Prefer the compressed full table when the file only exports .dynsym.
+    const uint8_t *dbg = nullptr;
+    size_t dbgLen = 0;
+    if (FindDebugData<Ehdr, Shdr>(base, size, &dbg, &dbgLen) &&
+        DecompressXz(dbg, dbgLen, &g.debug) &&
+        FindTable<Ehdr, Shdr, Sym>(g.debug.data(), g.debug.size(), table)) {
+        return true;
+    }
+    return FindTable<Ehdr, Shdr, Sym>(base, size, table);
+}
+
+bool LoadTable() {
+    if (g.tried) return g.ok;
+    g.tried = true;
     ArtLibInfo info;
     if (!FindArtLib(&info)) {
         LOGE("libart.so not found in process");
-        return;
+        return false;
     }
     int fd = open(info.path, O_RDONLY | O_CLOEXEC);
-    unsigned char cls = ELFCLASSNONE;
-    if (fd >= 0) {
-        unsigned char ident[EI_NIDENT] = {};
-        if (read(fd, ident, sizeof(ident)) == static_cast<ssize_t>(sizeof(ident)) &&
-            memcmp(ident, ELFMAG, SELFMAG) == 0) {
-            cls = ident[EI_CLASS];
-        }
+    if (fd < 0) {
+        LOGE("open %s failed", info.path);
+        return false;
+    }
+    struct stat st{};
+    unsigned char ident[EI_NIDENT] = {};
+    if (fstat(fd, &st) != 0 || st.st_size < static_cast<off_t>(sizeof(ident)) ||
+        read(fd, ident, sizeof(ident)) != static_cast<ssize_t>(sizeof(ident)) ||
+        memcmp(ident, ELFMAG, SELFMAG) != 0) {
         close(fd);
+        return false;
     }
-    bool ok;
-    if (cls == ELFCLASS64) {
-        ok = ParseElfFile<Elf64_Ehdr, Elf64_Shdr, Elf64_Sym>(info.path, info.loadBias, &g_exact,
-                                                              &g_all);
-    } else if (cls == ELFCLASS32) {
-        ok = ParseElfFile<Elf32_Ehdr, Elf32_Shdr, Elf32_Sym>(info.path, info.loadBias, &g_exact,
-                                                             &g_all);
-    } else {
-        ok = false;
-    }
-    if (!ok) LOGE("failed to parse ELF symtab of %s", info.path);
+    void *m = mmap(nullptr, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) return false;
+    g.map = static_cast<uint8_t *>(m);
+    g.mapSize = static_cast<size_t>(st.st_size);
+    g.bias = info.loadBias;
+    g.is64 = ident[EI_CLASS] == ELFCLASS64;
+    g.ok = g.is64 ? Build<Elf64_Ehdr, Elf64_Shdr, Elf64_Sym>(&g.t64, g.map, g.mapSize)
+                  : Build<Elf32_Ehdr, Elf32_Shdr, Elf32_Sym>(&g.t32, g.map, g.mapSize);
+    if (!g.ok) LOGE("no usable symbol table in %s", info.path);
+    return g.ok;
 }
 
+void *Find(std::string_view key, bool prefix) {
+    if (key.empty() || !LoadTable()) return nullptr;
+    return g.is64 ? Lookup(g.t64, g.bias, key, prefix) : Lookup(g.t32, g.bias, key, prefix);
+}
+
+void *g_artHandle = nullptr;
+
 }  // namespace
+
+// Frees everything the resolver allocated. Safe to call repeatedly; a later query reloads.
+void ReleaseArtSymbols() {
+    if (g.map) munmap(g.map, g.mapSize);
+    g.map = nullptr;
+    g.t64 = {};
+    g.t32 = {};
+    std::vector<uint8_t>().swap(g.debug);
+    g.tried = false;
+    g.ok = false;
+}
 
 void *ResolveArtSymbol(std::string_view symbol_name) {
     if (!g_artHandle) {
@@ -225,30 +233,23 @@ void *ResolveArtSymbol(std::string_view symbol_name) {
         if (!g_artHandle) {
             // Fallback: find the handle of an already-loaded libart via a known symbol.
             void *any = dlsym(RTLD_DEFAULT, "_ZN3art7Runtime5CurrentEv");
-            if (any) {
-                Dl_info dlinfo{};
-                if (dladdr(any, &dlinfo) && dlinfo.dli_fname) {
-                    g_artHandle = dlopen(dlinfo.dli_fname, RTLD_NOW);
-                }
+            Dl_info dlinfo{};
+            if (any && dladdr(any, &dlinfo) && dlinfo.dli_fname) {
+                g_artHandle = dlopen(dlinfo.dli_fname, RTLD_NOW);
             }
         }
     }
     if (g_artHandle) {
-        std::string name(symbol_name);
-        if (void *p = dlsym(g_artHandle, name.c_str())) return p;
+        char name[512];
+        if (symbol_name.size() < sizeof(name)) {
+            memcpy(name, symbol_name.data(), symbol_name.size());
+            name[symbol_name.size()] = '\0';
+            if (void *p = dlsym(g_artHandle, name)) return p;
+        }
     }
-    LoadSymbols();
-    auto it = g_exact.find(std::string(symbol_name));
-    return it != g_exact.end() ? it->second : nullptr;
+    return Find(symbol_name, false);
 }
 
 void *ResolveArtSymbolPrefix(std::string_view symbol_prefix) {
-    LoadSymbols();
-    for (auto &[name, addr] : g_all) {
-        if (name.size() >= symbol_prefix.size() &&
-            name.compare(0, symbol_prefix.size(), symbol_prefix) == 0) {
-            return addr;
-        }
-    }
-    return nullptr;
+    return Find(symbol_prefix, true);
 }
