@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <time.h>
 
 #include <android/log.h>
 
@@ -33,6 +34,12 @@ extern void ReleaseArtSymbols();
 extern bool RegisterHookBridgeNatives(JNIEnv *env, jclass hookBridge);
 
 namespace {
+
+long NowMs() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
+}
 
 // ---- scope (mirrors the original META-INF/xposed/scope.list) ----
 // Entries that have nothing to hook on a given Android version are skipped so those
@@ -90,8 +97,10 @@ void *InlineHooker(void *target, void *hooker) {
 bool InlineUnhooker(void *func) { return DobbyDestroy(func) == 0; }
 
 bool g_lsplantInited = false;
+long g_initMs = 0;
 
 bool InitLsPlant(JNIEnv *env) {
+    long t0 = NowMs();
     lsplant::InitInfo info;
     info.inline_hooker = InlineHooker;
     info.inline_unhooker = InlineUnhooker;
@@ -100,6 +109,7 @@ bool InitLsPlant(JNIEnv *env) {
     bool ok = lsplant::Init(env, info);
     ReleaseArtSymbols();  // LSPlant resolved everything it needs during Init
     if (!ok) LOGE("lsplant::Init failed");
+    g_initMs = NowMs() - t0;
     return ok;
 }
 
@@ -162,6 +172,7 @@ jobject g_moduleClassLoader = nullptr;
 // Loads the embedded dex and runs the ported hook logic. Returns false when
 // any critical step fails (caller records a compatibility failure).
 bool StartModule(JNIEnv *env, const std::string &pkg, bool isSystemServer) {
+    long startMs = NowMs();
     ExemptHiddenApi(env);
 
     // java.nio.ByteBuffer.wrap(kModuleDex)
@@ -246,7 +257,8 @@ bool StartModule(JNIEnv *env, const std::string &pkg, bool isSystemServer) {
                 env->ExceptionClear();
                 LOGE("DisableFlagSecure.onProcessStart threw");
             } else {
-                LOGI("module started in %s (systemServer=%d)", pkg.c_str(), isSystemServer);
+                LOGI("module started in %s (systemServer=%d) lsplant-init=%ldms hooks=%ldms", pkg.c_str(),
+                     isSystemServer, g_initMs, NowMs() - startMs);
                 ok = true;
             }
         } else {
