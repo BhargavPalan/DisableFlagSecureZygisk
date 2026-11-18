@@ -155,24 +155,24 @@ struct Loaded {
     uint8_t *map = nullptr;  // mmap of libart.so, when symbols are read from the file itself
     size_t mapSize = 0;
     std::vector<uint8_t> debug;  // decompressed .gnu_debugdata
-    Table<Elf64_Sym> t64;
-    Table<Elf32_Sym> t32;
+    // Two tables: the file's own symbols, and the (disjoint) MiniDebugInfo ones.
+    Table<Elf64_Sym> t64, d64;
+    Table<Elf32_Sym> t32, d32;
     bool ok = false;
 } g;
 
 template <typename Ehdr, typename Shdr, typename Sym>
-bool Build(Table<Sym> *table, const uint8_t *base, size_t size) {
-    // Prefer the compressed full table when the file only exports .dynsym.
+bool Build(Table<Sym> *file, Table<Sym> *debug, const uint8_t *base, size_t size) {
+    // Release ART libs export only part of their symbols via .dynsym; the rest live in the
+    // xz-compressed .gnu_debugdata. LSPlant needs both, so keep both tables.
+    bool haveFile = FindTable<Ehdr, Shdr, Sym>(base, size, file);
     const uint8_t *dbg = nullptr;
     size_t dbgLen = 0;
-    if (FindDebugData<Ehdr, Shdr>(base, size, &dbg, &dbgLen) &&
-        DecompressXz(dbg, dbgLen, &g.debug) &&
-        FindTable<Ehdr, Shdr, Sym>(g.debug.data(), g.debug.size(), table)) {
-        return true;
-    }
-    return FindTable<Ehdr, Shdr, Sym>(base, size, table);
+    bool haveDebug = FindDebugData<Ehdr, Shdr>(base, size, &dbg, &dbgLen) &&
+                     DecompressXz(dbg, dbgLen, &g.debug) &&
+                     FindTable<Ehdr, Shdr, Sym>(g.debug.data(), g.debug.size(), debug);
+    return haveFile || haveDebug;
 }
-
 bool LoadTable() {
     if (g.tried) return g.ok;
     g.tried = true;
@@ -201,15 +201,20 @@ bool LoadTable() {
     g.mapSize = static_cast<size_t>(st.st_size);
     g.bias = info.loadBias;
     g.is64 = ident[EI_CLASS] == ELFCLASS64;
-    g.ok = g.is64 ? Build<Elf64_Ehdr, Elf64_Shdr, Elf64_Sym>(&g.t64, g.map, g.mapSize)
-                  : Build<Elf32_Ehdr, Elf32_Shdr, Elf32_Sym>(&g.t32, g.map, g.mapSize);
+    g.ok = g.is64 ? Build<Elf64_Ehdr, Elf64_Shdr, Elf64_Sym>(&g.t64, &g.d64, g.map, g.mapSize)
+                  : Build<Elf32_Ehdr, Elf32_Shdr, Elf32_Sym>(&g.t32, &g.d32, g.map, g.mapSize);
     if (!g.ok) LOGE("no usable symbol table in %s", info.path);
     return g.ok;
 }
 
 void *Find(std::string_view key, bool prefix) {
     if (key.empty() || !LoadTable()) return nullptr;
-    return g.is64 ? Lookup(g.t64, g.bias, key, prefix) : Lookup(g.t32, g.bias, key, prefix);
+    if (g.is64) {
+        if (void *p = Lookup(g.t64, g.bias, key, prefix)) return p;
+        return Lookup(g.d64, g.bias, key, prefix);
+    }
+    if (void *p = Lookup(g.t32, g.bias, key, prefix)) return p;
+    return Lookup(g.d32, g.bias, key, prefix);
 }
 
 void *g_artHandle = nullptr;
@@ -221,7 +226,9 @@ void ReleaseArtSymbols() {
     if (g.map) munmap(g.map, g.mapSize);
     g.map = nullptr;
     g.t64 = {};
+    g.d64 = {};
     g.t32 = {};
+    g.d32 = {};
     std::vector<uint8_t>().swap(g.debug);
     g.tried = false;
     g.ok = false;
