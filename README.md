@@ -94,11 +94,20 @@ Requires JDK 21 and the Android SDK (platform 37, build-tools 36.1.0, an NDK and
 any missing SDK components through SDK Manager). Set `sdk.dir` in `local.properties` or
 `ANDROID_HOME`.
 
+Linux/macOS:
+
 ```sh
 ./gradlew :app:buildModule
 ```
 
-Output: `app/build/outputs/zygisk/DisableFlagSecure-<version>.zip`
+Windows:
+
+```bat
+gradlew.bat :app:buildModule
+```
+
+Output: `app/build/outputs/zygisk/DisableFlagSecure-<version>.zip` (for example
+`DisableFlagSecure-5.0.2.zip`). Flash that zip in your root manager and reboot. No APK is built.
 
 The build compiles the Java sources with `javac`, converts them to dex with `d8`, embeds the dex
 in C++, and cross-compiles the native library with CMake/Ninja for `arm64-v8a`, `armeabi-v7a`,
