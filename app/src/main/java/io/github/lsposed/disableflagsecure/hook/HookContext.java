@@ -2,10 +2,7 @@ package io.github.lsposed.disableflagsecure.hook;
 
 import java.lang.reflect.Method;
 
-/**
- * The hooker object handed to LSPlant as the callback receiver. {@link #backup} is filled in by
- * the native side right after the hook is installed.
- */
+// Callback receiver passed to LSPlant; native side fills in backup after hooking.
 public final class HookContext {
     public final Method target;
     public final Hooker hooker;
@@ -18,10 +15,7 @@ public final class HookContext {
         this.isStatic = java.lang.reflect.Modifier.isStatic(target.getModifiers());
     }
 
-    /**
-     * Signature required by LSPlant: {@code Object callback(Object[] args)}.
-     * {@code args[0]} is {@code this} for instance methods and absent for static methods.
-     */
+    // LSPlant callback: args[0] is `this` for instance methods.
     public Object callback(Object[] args) throws Throwable {
         Object thisObject;
         Object[] params;

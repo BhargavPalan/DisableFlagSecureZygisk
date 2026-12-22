@@ -22,7 +22,7 @@ jobject HookMethod(JNIEnv *env, jclass, jobject target, jobject context) {
 
     jclass contextClass = env->GetObjectClass(context);
     if (!contextClass) return nullptr;
-    // LSPlant invokes `Object callback(Object[])` on the hooker object (lsplant.cc:400).
+    // LSPlant invokes Object callback(Object[]) on the hooker object.
     jmethodID callback = env->GetMethodID(contextClass, "callback",
                                           "([Ljava/lang/Object;)Ljava/lang/Object;");
     if (!callback) {

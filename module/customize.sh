@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # Install-time pre-requirement checks for the DisableFlagSecure Zygisk module.
-# Runs in Magisk, KernelSU and APatch installers (Magisk-compatible layout).
+# Runs in Magisk, KernelSU, FinaSU and APatch installers (Magisk-compatible layout).
 #
 # Aborts the install when a hard requirement is missing; prints warnings for
 # soft issues. Also clears the runtime safety state so reinstalling the module

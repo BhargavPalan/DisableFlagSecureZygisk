@@ -8,7 +8,7 @@
 //   .dfs_fail     "<int>"              consecutive unclean boots / framework crashes
 //   .dfs_compat   "<int>"              consecutive compatibility failures (never auto-reset)
 //   .dfs_safe     (flag)               safe mode: the module stays inert
-//   disable       (flag)               standard Magisk/KSU/APatch flag: module not loaded
+//   disable       (flag)               manager flag: module not loaded
 //
 // Rules:
 //   - Every preServerSpecialize writes .dfs_pending before touching anything risky.

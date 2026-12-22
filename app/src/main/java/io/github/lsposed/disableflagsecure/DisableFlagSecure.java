@@ -7,8 +7,6 @@ import android.os.Build;
 import android.util.Log;
 import android.view.SurfaceControl;
 
-import androidx.annotation.RequiresApi;
-
 import java.lang.reflect.Executable;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -31,12 +29,7 @@ public class DisableFlagSecure {
 
     private static final DisableFlagSecure INSTANCE = new DisableFlagSecure();
 
-    /**
-     * Entry point called by the Zygisk loader after the embedded dex is loaded.
-     *
-     * @param processName    base process name (':'-suffixed part stripped)
-     * @param isSystemServer whether this process is system_server
-     */
+    // Entry point called from native after the embedded dex is loaded.
     public static void onProcessStart(String processName, boolean isSystemServer) {
         try {
             if (isSystemServer) {
@@ -52,9 +45,7 @@ public class DisableFlagSecure {
     private void onSystemServerStarting() {
         ClassLoader classLoader;
         try {
-            // The system server class loader does not exist yet at this point:
-            // calling getOrCreateSystemServerClassLoader() early populates ZygoteInit's
-            // static cache, which handleSystemServerProcess() reuses afterwards.
+            // Populate ZygoteInit's static cache before handleSystemServerProcess reuses it.
             Class<?> zygoteInit = Class.forName("com.android.internal.os.ZygoteInit");
             var method = zygoteInit.getDeclaredMethod("getOrCreateSystemServerClassLoader");
             method.setAccessible(true);
@@ -290,8 +281,6 @@ public class DisableFlagSecure {
                 }
                 break;
             default:
-                // NOTE: the original misuse dialog (hookOnResume) is gone in the Zygisk port;
-                // the scope is enforced natively in the module.
                 break;
         }
     }
@@ -334,9 +323,7 @@ public class DisableFlagSecure {
         Hook.deoptimize(method);
     }
 
-    // Depth counter of "surface creation" frames on the current thread. isSecureLocked() is
-    // called very often (every window, every layout pass), so instead of walking the stack
-    // to see whether we are inside surface creation, the (rare) creation methods set this.
+    // Tracks surface-creation depth per thread so isSecureLocked() does not walk the stack.
     private static final ThreadLocal<int[]> SURFACE_CREATION = ThreadLocal.withInitial(() -> new int[1]);
 
     private void hookWindowState(ClassLoader classLoader) throws ClassNotFoundException, NoSuchMethodException {
@@ -448,7 +435,6 @@ public class DisableFlagSecure {
         }, "createVirtualDisplayLocked");
     }
 
-    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     private void hookActivityTaskManagerService(ClassLoader classLoader) throws ClassNotFoundException, NoSuchMethodException {
         var activityTaskManagerServiceClazz = classLoader.loadClass("com.android.server.wm.ActivityTaskManagerService");
         var iBinderClazz = classLoader.loadClass("android.os.IBinder");
@@ -457,7 +443,6 @@ public class DisableFlagSecure {
         hookE(method).intercept(chain -> null);
     }
 
-    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
     private void hookWindowManagerService(ClassLoader classLoader) throws ClassNotFoundException, NoSuchMethodException {
         var windowManagerServiceClazz = classLoader.loadClass("com.android.server.wm.WindowManagerService");
         var iScreenRecordingCallbackClazz = classLoader.loadClass("android.window.IScreenRecordingCallback");
@@ -465,17 +450,7 @@ public class DisableFlagSecure {
         hookE(method).intercept(chain -> false);
     }
 
-    /**
-     * Screenshot detection choke points inside {@code ActivityRecord} (U~Baklava).
-     *
-     * <p>{@code registerCaptureObserver} stores the app's {@code IScreenCaptureObserver}
-     * in {@code mCaptureCallbacks}; {@code reportScreenCaptured} is the single funnel
-     * every dispatch path goes through ({@code WindowManagerService#notifyScreenshotListeners}
-     * and anything OEM-specific that iterates visible activities). No-op'ing both means
-     * no observer is ever stored and no observer is ever notified, regardless of which
-     * caller triggers a screenshot.
-     */
-    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    // Block screenshot observer registration and delivery.
     private void hookActivityRecord(ClassLoader classLoader) throws ClassNotFoundException, NoSuchMethodException {
         var activityRecordClazz = classLoader.loadClass("com.android.server.wm.ActivityRecord");
         var iScreenCaptureObserverClazz = classLoader.loadClass("android.app.IScreenCaptureObserver");
@@ -485,28 +460,14 @@ public class DisableFlagSecure {
         hookE(report).intercept(chain -> null);
     }
 
-    /**
-     * {@code IWindowManager#notifyScreenshotListeners(int)} is invoked by SystemUI after a
-     * hardware-chord screenshot; it dispatches {@code reportScreenCaptured} to every visible
-     * registered activity and returns their component names for SystemUI's
-     * "screenshot detected" notice. Returning an empty list skips both the dispatch
-     * and the notice (SystemUI renders nothing for an empty list).
-     */
-    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    // Empty list skips both callback dispatch and SystemUI's screenshot notice.
     private void hookNotifyScreenshotListeners(ClassLoader classLoader) throws ClassNotFoundException, NoSuchMethodException {
         var windowManagerServiceClazz = classLoader.loadClass("com.android.server.wm.WindowManagerService");
         var method = windowManagerServiceClazz.getDeclaredMethod("notifyScreenshotListeners", int.class);
         hookE(method).intercept(chain -> new ArrayList<>());
     }
 
-    /**
-     * Screen-recording detection controller (V~Baklava): {@code register} stores the app's
-     * {@code IScreenRecordingCallback} (also reached when the WMS-level hook is bypassed by
-     * an OEM path), and {@code dispatchCallbacks} is the single funnel for
-     * on/off/visibility notifications. No-op'ing both keeps apps blind even if a callback
-     * slips through registration.
-     */
-    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
+    // Block screen-recording callback registration and delivery.
     private void hookScreenRecordingCallbackController(ClassLoader classLoader) throws ClassNotFoundException {
         var controllerClazz = classLoader.loadClass("com.android.server.wm.ScreenRecordingCallbackController");
         hookMethods(controllerClazz, chain -> false, "register");
@@ -527,7 +488,6 @@ public class DisableFlagSecure {
         });
     }
 
-    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     private void hookHyperOS(ClassLoader classLoader) throws ClassNotFoundException {
         var windowManagerServiceImplClazz = classLoader.loadClass("com.android.server.wm.WindowManagerServiceImpl");
         hookMethods(windowManagerServiceImplClazz, chain -> false, "notAllowCaptureDisplay");
@@ -546,7 +506,6 @@ public class DisableFlagSecure {
         hookE(method).intercept(chain -> false);
     }
 
-    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
     private void hookOplusScreenCapture(ClassLoader classLoader) throws ClassNotFoundException, NoSuchMethodException {
         var oplusScreenCaptureClazz = classLoader.loadClass("com.oplus.screenshot.OplusScreenCapture$CaptureArgs$Builder");
         var method = oplusScreenCaptureClazz.getDeclaredMethod("setUid", long.class);

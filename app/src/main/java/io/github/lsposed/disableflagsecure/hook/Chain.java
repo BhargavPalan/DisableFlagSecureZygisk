@@ -6,11 +6,7 @@ import java.lang.reflect.Modifier;
 import java.util.Arrays;
 import java.util.List;
 
-/**
- * Invocation chain of a hooked method. Mirrors the libxposed {@code Chain} semantics:
- * {@link #getArg(int)} and {@link #getArgs()} never include {@code this}, and
- * {@link #proceed(Object[])} takes the declared arguments only (without {@code this}).
- */
+// Invocation chain for a hooked method; args never include `this`.
 public final class Chain {
     private final Method target;
     private final Method backup;
@@ -48,7 +44,6 @@ public final class Chain {
 
     private Object invoke(Object[] newArgs) throws Throwable {
         try {
-            // LSPlant hands back the original as a regular Method: instance methods are invoked on `this`.
             return backup.invoke(isStatic ? null : thisObject, newArgs);
         } catch (InvocationTargetException e) {
             Throwable cause = e.getCause();

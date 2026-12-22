@@ -1,10 +1,8 @@
-// Symbol resolver for libart.so, required by LSPlant (InitInfo::art_symbol_resolver /
-// art_symbol_prefix_resolver).
+// libart.so symbol resolver for LSPlant.
 //
-// Lookup order: exported symbols via dlsym, then the full symbol table. Release ART builds
-// strip .symtab and only ship it xz-compressed in .gnu_debugdata (MiniDebugInfo), so that
-// section is decompressed on demand. Nothing is indexed: the (small) table is scanned per
-// query and ReleaseArtSymbols() frees the buffers as soon as LSPlant is initialised.
+// Exported symbols are looked up with dlsym first, then through the symbol tables. Release
+// ART builds keep .symtab xz-compressed in .gnu_debugdata, which is decompressed on demand.
+// The tables are scanned per query and freed by ReleaseArtSymbols() after LSPlant init.
 #include <dlfcn.h>
 #include <elf.h>
 #include <fcntl.h>

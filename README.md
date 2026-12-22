@@ -1,142 +1,133 @@
-# Enable Screenshot (formerly known as Disable FLAG_SECURE)
+# DisableFlagSecure (Zygisk)
 
-Enabling screenshots in apps that normally wouldn't allow it, and disabling screenshot (Android 14+) & screen record (Android 15+) detection.
+Zygisk module that enables screenshots and screen recording in apps that set `FLAG_SECURE`, and
+blocks screenshot/screen-recording detection on Android 12+.
 
-This is a **Zygisk** port: it runs as a native Zygisk module (LSPlant + Dobby) and does **not** require LSPosed.
+No LSPosed and no companion app are required. The Java hook logic is compiled to dex and embedded
+in the native library.
 
-## Supported OSes
-- Android 12-16 (Custom ROMs are **not** supported)
-- Xiaomi Hyper OS
-- OPlus OS (Color OS/Realme UI/Oxygen OS)
-- Samsung One UI
+## Features
+
+- Allows screenshots and screen recording in protected apps.
+- Blocks screenshot and screen-recording detection in `system_server`, including for apps that
+  are unmounted from root or on the Zygisk denylist.
+- Supports AOSP, HyperOS/MIUI, ColorOS/Realme UI/OxygenOS and One UI.
+- Install-time prerequisite checks and bootloop protection (auto-disables after repeated failed
+  boots).
 
 ## Requirements
-A root solution with Zygisk support:
-- **KernelSU** + [ZygiskNext](https://github.com/Dr-TSNG/ZygiskNext) (or [ReZygisk](https://github.com/PerformanC/ReZygisk))
-- **FinaSU** with its built-in **FolkZygisk** enabled (or an external provider such as ReZygisk/ZygiskNext)
-- **Magisk** with the built-in Zygisk enabled (or ReZygisk)
-- **APatch** + ZygiskNext
 
-LSPosed is **not** needed and must not be required.
+- Android 12 (API 31) or newer.
+- A root solution with a Zygisk provider:
+  - KernelSU with ZygiskNext or ReZygisk
+  - FinaSU with its built-in FolkZygisk (or an external provider such as ReZygisk/ZygiskNext)
+  - Magisk with built-in Zygisk enabled (or ReZygisk)
+  - APatch with ZygiskNext
 
-## Usage
-1. Flash the module zip in your root manager (KernelSU/FinaSU/Magisk/APatch)
-2. Reboot
-3. Done — the module hooks the fixed scope automatically (`system`, SystemUI, MIUI/OPlus/OneUI screenshot apps)
+If both FinaSU's built-in FolkZygisk and an external provider are installed, FinaSU uses the
+external provider; the installer detects the same precedence.
+
+## Installation
+
+1. Flash the module zip in your root manager.
+2. Reboot.
 
 ## Scope
-The module only loads in these processes (fixed, no scope list to configure):
+
+Only these processes are hooked (fixed in native code):
 
 - `system` (system_server)
-- `com.android.systemui`
+- `com.android.systemui` and `com.miui.screenshot` (Android 13 and below)
 - `com.flyme.systemuiex`
-- `com.miui.screenshot`
-- `com.oplus.appplatform`
-- `com.oplus.screenshot`
-- `com.oplus.screenrecorder`
+- `com.oplus.appplatform`, `com.oplus.screenshot`, `com.oplus.screenrecorder`
 
-## Screenshot / screen-recording detection blocking
-Apps cannot learn that a screenshot or recording happened. Blocking is done **server-side in
-`system_server`** (memory-only hooks), so it works for every app — including apps with KernelSU
-"Unmount modules" enabled or on the Zygisk denylist, which defeats client-side modules such as
-ih8SecureLock (they get unloaded from the app process).
+All other processes return before LSPlant or the dex loader is loaded.
 
-Hooked (all verified against AOSP android-16.0.0_r1; missing methods on other versions are just logged):
+## Detection blocking
 
-| Path | Hook |
+Screenshot and screen-recording callbacks are blocked in `system_server`; missing methods on other
+Android versions are logged and skipped.
+
+| Target | Hook |
 | --- | --- |
 | `ActivityTaskManagerService.registerScreenCaptureObserver` | no-op |
-| `ActivityRecord.registerCaptureObserver` | no-op (observer never stored) |
-| `ActivityRecord.reportScreenCaptured` | no-op (single funnel for all dispatch) |
-| `WindowManagerService.notifyScreenshotListeners` | returns empty list (also hides SystemUI's "screenshot detected" notice) |
+| `ActivityRecord.registerCaptureObserver` | no-op |
+| `ActivityRecord.reportScreenCaptured` | no-op |
+| `WindowManagerService.notifyScreenshotListeners` | returns empty list |
 | `WindowManagerService.registerScreenRecordingCallback` | returns `false` |
 | `ScreenRecordingCallbackController.register` / `dispatchCallbacks` | `false` / no-op |
 
-HyperOS: no MIUI-specific detection API was found; it uses the AOSP paths above plus the existing
-`WindowManagerServiceImpl.notAllowCaptureDisplay` hook. The `com.android.systemui.SCREENSHOT`
-broadcast is protected by a signature permission, so third-party apps cannot receive it.
-Not covered: apps polling the media store / file observers for new images in the screenshots folder
-(a file-level side channel, not a system callback).
+The `com.android.systemui.SCREENSHOT` broadcast is protected by a signature permission and is not
+reachable by normal apps. Apps polling the media store for new screenshots are not covered.
 
-## Safety: pre-requisites, compatibility & bootloop protection
+## Bootloop protection
 
-**Install-time pre-requirement checks** (`customize.sh`, runs in Magisk/KernelSU/FinaSU/APatch):
-- Android 12 (API 31)+ required (warns when the API is above the tested 37)
-- device ABI must be one of the shipped ones (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) and present in the package
-- Zygisk must actually be available — Magisk with Zygisk enabled, FinaSU's built-in FolkZygisk enabled in the FinaSU Manager, or an installed external provider module (ZygiskNext, ReZygisk, NeoZygisk, BreZygisk, OnyxZygisk, YukiZygisk, ShirokoZygisk, ZLoader) on KernelSU/FinaSU/APatch; the install aborts with instructions otherwise. If both FinaSU's FolkZygisk and an external provider are present, FinaSU lets the external provider win and the installer reports that
-- reinstalling always clears the safety state (re-install = recovery from safe mode)
+State files live in `/data/adb/modules/disableflagsecure/`:
 
-**Runtime compatibility checks** (before anything is hooked):
-- API-level bounds: refuses API < 31, warns above 37
-- embedded dex sanity check, LSPlant initialization, JNI `RegisterNatives` and
-  `DisableFlagSecure.onProcessStart` must all succeed — any failure disables
-  hooking for that process instead of crashing it
-- logs device/OS flavor (HyperOS/MIUI/OneUI) under logcat tag `DisableFlagSecure`
-
-**Bootloop protection** — small state files in `/data/adb/modules/disableflagsecure/`:
-
-| file | meaning |
+| File | Meaning |
 | --- | --- |
-| `.dfs_pending` | a boot attempt is in progress (written before system_server is hooked) |
-| `.dfs_bad` | system_server restarted within this boot (framework crash) |
+| `.dfs_pending` | a boot attempt is in progress |
+| `.dfs_bad` | system_server restarted during this boot |
 | `.dfs_fail` | consecutive failed boots / framework crashes |
 | `.dfs_compat` | consecutive compatibility failures |
 | `.dfs_safe` + `disable` | safe mode: the module stays inert |
 
-- `.dfs_pending` is cleared only after `sys.boot_completed=1` is observed with no
-  framework crash — a leftover at the next start means that boot attempt failed
-  (same boot id = crash loop caught immediately, different id = boot never completed)
-- after **3 consecutive failures** (or 3 compatibility failures) the module writes
-  `.dfs_safe` + `disable` and stops loading: it disables itself instead of
-  bootlooping the device; the reason is logged to logcat (tag `DisableFlagSecure`)
-- **Recovery:** re-flash the module zip (resets all state), or delete `disable`,
-  `.dfs_safe`, `.dfs_fail`, `.dfs_compat`, `.dfs_pending` and `.dfs_bad` from the
-  module directory
+A pending marker that survives until the next `system_server` start counts as a failed boot.
+After three failed boots or three compatibility failures the module writes `.dfs_safe` and
+`disable`.
 
-## Performance & footprint
-The module is built to stay out of the way:
+Recovery: reinstall the module zip, or delete `disable`, `.dfs_safe`, `.dfs_fail`,
+`.dfs_compat`, `.dfs_pending` and `.dfs_bad` from the module directory.
 
-- **App launches:** every app spawn costs one string compare. Out-of-scope processes (everything
-  except `system` on Android 14+) never touch the disk, the log or LSPlant, and the library is
-  unloaded from them again.
-- **No dead work:** SystemUI / `com.miui.screenshot` are only loaded on Android 13 and below, where
-  they actually need a hook. On Android 14+ all hooks live in `system_server`.
-- **Hot path:** `WindowState.isSecureLocked()` runs for every window on every layout pass. It used to
-  walk the stack each call; it now reads a per-thread flag set by the rarely-called surface-creation
-  methods, with identical results.
-- **Memory:** ART's internal symbols are read on demand from the xz-compressed `.gnu_debugdata` of
-  `libart.so` and freed right after LSPlant initialises (nothing is indexed or kept).
-- **Size:** `-Os` + thin LTO + `--gc-sections` + a one-symbol export table; the zip is ~0.8 MB.
-- **Loader-friendly:** no RELR/TLS relocations, so it also loads under ReZygisk/BreZygisk/FolkZygisk's
-  custom ELF loader (not just the system linker).
+## Diagnostics
 
-## Action button
-In KernelSU/FinaSU/APatch/Magisk, tap the module's **Action** button for a read-only health report
-(active / safe mode, failed-boot counters, recent module log lines).
-
-## Load report
-Run `su -c sh /data/adb/modules/disableflagsecure/loadreport.sh` for a 9-second, read-only snapshot of the busiest
-processes, the busiest `system_server` threads, pressure stall (CPU/memory/I-O) and the largest swap users.
-Add `battery` (`... loadreport.sh battery`) to also list the biggest battery drains since the last charge.
-It changes nothing; it exists so you can see what is really slowing the phone down.
-
-## Standalone
-Pure Zygisk module: no LSPosed, no APK, no manager app. The Java hook logic is compiled to dex and
-embedded in the native library. Build with `gradlew :app:buildModule`.
+- Tap the module's **Action** button in KernelSU/FinaSU/APatch/Magisk for a read-only health
+  report (state, failed-boot counters, recent module log).
+- `su -c sh /data/adb/modules/disableflagsecure/loadreport.sh` prints a short snapshot of CPU,
+  memory, pressure stall and swap usage. Add `battery` to include battery drain stats from
+  `batterystats`.
+- Module logs use the `DisableFlagSecure` logcat tag.
 
 ## Building
 
+Requires JDK 21 and the Android SDK (platform 37.1, build-tools 36.1.0, NDK 29.0.13846066 and
+CMake 4.1.0; install any missing SDK components through SDK Manager). Set `sdk.dir` in
+`local.properties` or `ANDROID_HOME`.
+
+Linux/macOS:
+
 ```sh
-# Requires: Android SDK (local.properties sdk.dir), NDK + CMake are auto-installed by AGP
-gradlew :app:buildModule            # the installable module zip (no APK)
+./gradlew :app:buildModule
 ```
 
-Output: `app/build/outputs/zygisk/DisableFlagSecure-<version>.zip`
+Windows:
 
-Native build layout:
-- `native/tools/demod.ps1` - de-modularizes LSPlant (C++23 modules) into a single-TU amalgamation
-  (`native/external/lsplant/generated/lsplant_amalg.cc`). Re-run after updating LSPlant.
-- `native/` - Zygisk entry (`src/main.cpp`), JNI bridge (`src/bridge.cpp`), libart symbol resolver
-  (`src/symbols.cpp`), vendored LSPlant/DexBuilder/Dobby/xz-embedded/parallel-hashmap under `external/`.
-- The Java hook logic in `app/src/main/java/...` is compiled by javac, converted to dex by d8 and
-  embedded into the `.so` as a C array; it is loaded at process start via `InMemoryDexClassLoader`.
+```bat
+gradlew.bat :app:buildModule
+```
+
+Output: `app/build/outputs/zygisk/DisableFlagSecure-<version>.zip` (for example
+`DisableFlagSecure-5.0.2.zip`). Flash that zip in your root manager and reboot. No APK is built.
+
+The build compiles the Java sources with `javac`, converts them to dex with `d8`, embeds the dex
+in C++, and cross-compiles the native library with CMake/Ninja for `arm64-v8a`, `armeabi-v7a`,
+`x86` and `x86_64`.
+
+Releases are tag-driven: bump `moduleVersionName` in `app/build.gradle` (the version code is
+derived from it), commit, then push a matching tag (for example `v5.0.2`). CI verifies the tag
+matches `module.prop` and publishes the module zip as a GitHub release.
+
+Native sources live in `native/`:
+
+- `src/` - Zygisk entry point, JNI bridge, libart symbol resolver, bootloop state machine
+- `external/lsplant/` - LSPlant amalgamation and headers
+- `external/DexBuilder/` - dex writer used by LSPlant
+- `external/Dobby/` - inline hooking
+- `external/xz-embedded/` - xz decompression for ART's `.gnu_debugdata`
+- `external/parallel-hashmap/` - hash map headers used by DexBuilder and LSPlant
+
+## Credits
+
+Based on [DisableFlagSecure](https://github.com/LSPosed/DisableFlagSecure) by the LSPosed
+contributors. Uses LSPlant, Dobby, DexBuilder, parallel-hashmap and xz-embedded; their licenses
+are in the corresponding `native/external/` directories.
