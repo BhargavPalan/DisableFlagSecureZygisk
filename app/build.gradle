@@ -2,6 +2,10 @@ plugins {
     id 'com.android.application'
 }
 
+def moduleVersionName = '5.0.2'
+// 5.0.2 -> 50002
+def moduleVersionCode = moduleVersionName.tokenize('.').collect { it.toInteger() }.inject(0) { acc, v -> acc * 100 + v }
+
 android {
     compileSdk {
         version = release(37) {
@@ -14,45 +18,8 @@ android {
         applicationId "io.github.lsposed.disableflagsecure"
         minSdkVersion 31
         targetSdkVersion 37
-        versionCode rootProject.ext.commitCount
-        versionName "5.0.2"
-    }
-
-    Properties localProperties = new Properties()
-    if (project.rootProject.file('local.properties').exists()) {
-        localProperties.load(project.rootProject.file('local.properties').newDataInputStream())
-    }
-
-    signingConfigs {
-        if (localProperties.getProperty("storeFile") != null) {
-            config {
-                storeFile project.rootProject.file(localProperties.getProperty("storeFile"))
-                storePassword localProperties.getProperty("storePassword")
-                keyAlias localProperties.getProperty("keyAlias")
-                keyPassword localProperties.getProperty("keyPassword")
-            }
-        }
-    }
-
-    buildTypes {
-        configureEach {
-            vcsInfo.include false
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-        }
-        debug {
-            if (localProperties.getProperty("storeFile") != null) {
-                signingConfig signingConfigs.config
-            }
-        }
-        release {
-            if (localProperties.getProperty("storeFile") != null) {
-                signingConfig signingConfigs.config
-            } else {
-                signingConfig signingConfigs.debug
-            }
-            vcsInfo.include false
-            minifyEnabled true
-        }
+        versionCode moduleVersionCode
+        versionName moduleVersionName
     }
 
     compileOptions {
@@ -60,28 +27,17 @@ android {
         targetCompatibility JavaVersion.VERSION_21
     }
 
-    lint {
-        checkReleaseBuilds false
-    }
-
-    dependenciesInfo.includeInApk false
     enableKotlin = false
     namespace 'io.github.lsposed.disableflagsecure'
 }
 
-dependencies {
-    compileOnly 'androidx.annotation:annotation:1.10.0'
-}
+// Zygisk module pipeline:
+//   genModuleDex   javac classes -> d8 -> module_dex.cc (embedded dex)
+//   buildZygisk*   cmake + ninja per ABI -> libdisableflagsecure.so
+//   packageZygisk  module.prop + scripts + zygisk/<abi>.so -> installable zip
 
-// ---------------------------------------------------------------------------
-// Zygisk module build pipeline
-//
-//   genModuleDex : javac classes -> (d8) -> module.dex -> embedded module_dex.cc
-//   buildZygisk* : raw cmake+ninja per ABI (NDK toolchain) -> libdisableflagsecure.so
-//   packageZygisk: module.prop + META-INF + zygisk/<abi>.so -> installable zip
-//
-// Native code lives in ../../native (LSPlant amalgamation + Dobby + Zygisk entry).
-// ---------------------------------------------------------------------------
+def isWindows = System.getProperty('os.name').toLowerCase().contains('windows')
+def hostExe = { String name -> isWindows ? "${name}.exe" : name }
 
 def cmpVersion = { String a, String b ->
     def ta = a.tokenize('.')
@@ -104,7 +60,7 @@ def resolveSdkDir = {
             System.getenv('ANDROID_HOME') ?:
             System.getenv('ANDROID_SDK_ROOT')
     if (dir == null) {
-        throw new GradleException('Android SDK not found (sdk.dir in local.properties)')
+        throw new GradleException('Android SDK not found (set sdk.dir in local.properties or ANDROID_HOME)')
     }
     return file(dir)
 }
@@ -128,9 +84,8 @@ def javacTaskName = 'compileReleaseJavaWithJavac'
 
 tasks.register('genModuleDex') {
     group = 'zygisk'
-    description = 'Converts the compiled hook classes to dex and embeds it as a C array'
+    description = 'Compiles the hook classes to dex and embeds it as a C array'
     dependsOn javacTaskName
-    // Resolved lazily: AGP 9 registers variant tasks after script evaluation.
     inputs.files(provider { tasks.getByName(javacTaskName).outputs.files })
     outputs.file(moduleDexCc)
     doLast {
@@ -142,17 +97,18 @@ tasks.register('genModuleDex') {
         def work = new File(zygiskWorkDir, 'dex')
         work.mkdirs()
 
-        // Newest build-tools providing d8 (AGP may have downloaded it by now).
         def buildToolsRoot = new File(sdkDir, 'build-tools')
+        def d8Name = isWindows ? 'd8.bat' : 'd8'
         def d8Hosts = (buildToolsRoot.listFiles()?.findAll {
-            new File(it, 'd8.bat').isFile()
+            new File(it, d8Name).isFile()
         }) ?: []
         if (d8Hosts.isEmpty()) {
-            throw new GradleException("d8.bat not found under ${buildToolsRoot}")
+            throw new GradleException("d8 not found under ${buildToolsRoot}")
         }
         def buildTools = d8Hosts.max { a, b -> cmpVersion(a.name, b.name) }
+        def d8 = new File(buildTools, d8Name).absolutePath
 
-        // Jar up the classes (d8 accepts jars; avoids huge command lines).
+        // Jar up the classes so d8 does not need a huge command line.
         def jar = new File(work, 'classes.jar')
         new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(jar)).withCloseable { zos ->
             def files = []
@@ -169,11 +125,10 @@ tasks.register('genModuleDex') {
         outDir.deleteDir()
         outDir.mkdirs()
 
-        def pb = new ProcessBuilder(
-                'cmd', '/c', new File(buildTools, 'd8.bat').absolutePath,
-                '--min-api', '31',
-                '--output', outDir.absolutePath,
-                jar.absolutePath)
+        def cmd = isWindows
+                ? ['cmd', '/c', d8, '--min-api', '31', '--output', outDir.absolutePath, jar.absolutePath]
+                : [d8, '--min-api', '31', '--output', outDir.absolutePath, jar.absolutePath]
+        def pb = new ProcessBuilder(cmd)
         pb.redirectErrorStream(true)
         pb.directory(work)
         def proc = pb.start()
@@ -190,7 +145,7 @@ tasks.register('genModuleDex') {
         def bytes = dex.bytes
 
         def sb = new StringBuilder()
-        sb.append('// AUTO-GENERATED by :app:genModuleDex - embedded module dex.\n')
+        sb.append('// Generated by :app:genModuleDex - embedded module dex.\n')
         sb.append('extern "C" const unsigned char kModuleDex[] = {\n')
         for (int i = 0; i < bytes.length; i++) {
             sb.append(String.format('0x%02x,', bytes[i] & 0xff))
@@ -217,12 +172,14 @@ def buildZygiskTasks = abis.collect { abi ->
         def soFile = new File(buildDir, 'libdisableflagsecure.so')
         outputs.file(soFile)
         doLast {
-            def ndkDir = newestSubdir(new File(sdkDir, 'ndk')) { true }
-            def cmakeRoot = newestSubdir(new File(sdkDir, 'cmake')) {
-                new File(it, "bin/cmake${System.getProperty('os.name').toLowerCase().contains('windows') ? '.exe' : ''}").isFile()
+            def ndkDir = newestSubdir(new File(sdkDir, 'ndk')) {
+                new File(it, 'build/cmake/android.toolchain.cmake').isFile()
             }
-            def cmake = new File(cmakeRoot, "bin/cmake${System.getProperty('os.name').toLowerCase().contains('windows') ? '.exe' : ''}").absolutePath
-            def ninja = new File(cmakeRoot, "bin/ninja${System.getProperty('os.name').toLowerCase().contains('windows') ? '.exe' : ''}").absolutePath
+            def cmakeRoot = newestSubdir(new File(sdkDir, 'cmake')) {
+                new File(it, "bin/${hostExe('cmake')}").isFile()
+            }
+            def cmake = new File(cmakeRoot, "bin/${hostExe('cmake')}").absolutePath
+            def ninja = new File(cmakeRoot, "bin/${hostExe('ninja')}").absolutePath
 
             buildDir.mkdirs()
             def configure = new ProcessBuilder(cmake,
@@ -253,12 +210,16 @@ def buildZygiskTasks = abis.collect { abi ->
             if (!soFile.isFile()) {
                 throw new GradleException("expected output missing: ${soFile}")
             }
-            // Strip debug info (CMAKE build keeps -g; unstripped .so would be ~14 MB each).
-            def llvmStrip = new File(ndkDir,
-                    "toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-strip.exe")
-            if (llvmStrip.isFile()) {
-                def strip = new ProcessBuilder(llvmStrip.absolutePath, '--strip-all',
-                        soFile.absolutePath)
+
+            def osName = System.getProperty('os.name').toLowerCase()
+            def hostTag = isWindows ? 'windows' : (osName.contains('mac') ? 'darwin' : 'linux')
+            def prebuilt = new File(ndkDir, 'toolchains/llvm/prebuilt').listFiles()?.find {
+                it.isDirectory() && it.name.startsWith(hostTag) && new File(it, "bin/${hostExe('llvm-strip')}").isFile()
+            }
+            if (prebuilt != null) {
+                def strip = new ProcessBuilder(
+                        new File(prebuilt, "bin/${hostExe('llvm-strip')}").absolutePath,
+                        '--strip-all', soFile.absolutePath)
                 strip.redirectErrorStream(true)
                 proc = strip.start()
                 out = proc.inputStream.getText('UTF-8')
@@ -275,7 +236,6 @@ tasks.register('packageZygisk') {
     group = 'zygisk'
     description = 'Assembles the installable Zygisk module zip'
     dependsOn buildZygiskTasks
-    // Declare real inputs so native/module changes invalidate the zip.
     inputs.files(provider {
         abis.collect { abi -> new File(zygiskWorkDir, "native/${abi}/libdisableflagsecure.so") }
     })
@@ -289,7 +249,7 @@ tasks.register('packageZygisk') {
         out.delete()
 
         def versionName = android.defaultConfig.versionName
-        def versionCode = rootProject.ext.commitCount
+        def versionCode = android.defaultConfig.versionCode
         def moduleProp = """id=disableflagsecure
 name=DisableFlagSecure
 version=v${versionName}
@@ -301,7 +261,7 @@ description=Enable screenshots and screen recording in apps that normally block 
         def metaInf = rootProject.file('module/META-INF')
         new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(out)).withCloseable { zos ->
             def add = { String name, byte[] data ->
-                // Scripts/policy must be LF-only (a CR breaks the shebang and the sepolicy parser).
+                // Scripts and policy files must be LF-only.
                 if (!name.endsWith('.so')) {
                     data = new String(data, 'UTF-8').replace('\r\n', '\n').getBytes('UTF-8')
                 }
@@ -316,15 +276,14 @@ description=Enable screenshots and screen recording in apps that normally block 
                     add(rel, f.bytes)
                 }
             }
-            // Install-time pre-requirement checks (Magisk/KSU/APatch run this).
             def customizeSh = rootProject.file('module/customize.sh')
             if (!customizeSh.isFile()) {
                 throw new GradleException("missing ${customizeSh}")
             }
             add('customize.sh', customizeSh.bytes)
-        add('sepolicy.rule', rootProject.file('module/sepolicy.rule').bytes)
-        add('action.sh', rootProject.file('module/action.sh').bytes)
-        add('loadreport.sh', rootProject.file('module/loadreport.sh').bytes)
+            add('sepolicy.rule', rootProject.file('module/sepolicy.rule').bytes)
+            add('action.sh', rootProject.file('module/action.sh').bytes)
+            add('loadreport.sh', rootProject.file('module/loadreport.sh').bytes)
             abis.each { abi ->
                 def so = new File(zygiskWorkDir, "native/${abi}/libdisableflagsecure.so")
                 if (!so.isFile()) {
@@ -337,14 +296,8 @@ description=Enable screenshots and screen recording in apps that normally block 
     }
 }
 
-// Standalone entry point: `gradlew :app:buildModule` builds only the Zygisk zip (no APK).
 tasks.register('buildModule') {
     group = 'build'
     description = 'Builds the installable Zygisk module zip (no APK is produced).'
     dependsOn 'packageZygisk'
-}
-
-// Kept so `assembleRelease` still yields the zip.
-tasks.matching { it.name == 'assembleRelease' }.configureEach {
-    finalizedBy 'packageZygisk'
 }

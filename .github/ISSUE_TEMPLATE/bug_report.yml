@@ -2,58 +2,41 @@ name: Bug report
 description: Report errors or unexpected behavior.
 labels: [bug]
 body:
-  - type: markdown
-    attributes:
-      value: |
-        To make it easier for us to help you please enter detailed information below.
   - type: input
     attributes:
-      label: LSPosed version
-      description:  Only official LSPosed is supported. Don't use 'latest'. Specify actual version with 4 digits.
+      label: Module version
+      description: From the module zip filename or module.prop (e.g. v5.0.2).
     validations:
       required: true
   - type: input
     attributes:
-      label: Android version
+      label: Root solution and Zygisk provider
+      description: e.g. KernelSU + ZygiskNext, KernelSU + ReZygisk, FinaSU + FolkZygisk, Magisk + built-in Zygisk, APatch + ZygiskNext.
     validations:
       required: true
   - type: input
     attributes:
-      label: Custom OS version
+      label: Android version and ROM
+      description: Android version / API level and ROM name and build number.
     validations:
       required: true
-  - type: checkboxes
-    id: latest
+  - type: input
     attributes:
-      label: Version requirement
-      options:
-        - label: I am using latest debug CI version
-          required: true
-  - type: checkboxes
-    id: official
-    attributes:
-      label: LSPosed requirement
-      options:
-        - label: I am using official LSPosed version
-          required: true
+      label: Device
+    validations:
+      required: true
   - type: textarea
     attributes:
       label: Behavior
-      description: Please describe the behavior when trying to screenshot.
-      placeholder: The screenshot is black. / Cannot screenshot with error notification or toast.
+      description: What happens and what you expected instead.
+      placeholder: Screenshot is black / screenshot is blocked / app still detects screenshots / bootloop.
     validations:
       required: true
   - type: textarea
     attributes:
       label: Logs
-      description: Please provide the log zip saved from manager.
-      placeholder: Upload logs zip by clicking the bar on the bottom.
+      description: Output of `adb shell su -c 'logcat -d -s DisableFlagSecure:V'` and the module's Action button report.
+      render: shell
     validations:
       required: true
-  - type: textarea
-    attributes:
-      label: Framework, Services, and Screenshot App
-      description: Please upload your /system/framework/framework.jar, services.jar, and the screenshot app of your ROM(on AOSP, it's System UI), compressed in a zip file. If the file size is too large to fit GitHub's limit, please upload it to https://catbox.moe and provide the link.
-      placeholder: Upload by clicking the bar on the bottom.
-    validations:
-      required: true
+blank_issues_enabled: false

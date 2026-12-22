@@ -7,15 +7,14 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 get_filename_component(EXT "${CMAKE_CURRENT_SOURCE_DIR}/external" ABSOLUTE)
 
-# ---- size/speed: optimize for size, thin LTO, drop everything but the Zygisk entry points ----
+# Optimize for size with LTO and only export the Zygisk entry points.
 set(CMAKE_C_FLAGS_RELEASE "-Os -DNDEBUG")
 set(CMAKE_CXX_FLAGS_RELEASE "-Os -DNDEBUG")
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
 add_compile_options(-fvisibility-inlines-hidden)
 
-# ---- Dobby (inline hooker for LSPlant), LSPosed fork ----
-# Near branch trampoline crashes on Android 15+ arm64 (see LSPlant commit history);
-# the fork forces it back on for x86 only, which is fine (emulators).
+# Dobby (inline hooker for LSPlant), LSPosed fork.
+# Near branch trampoline is disabled on arm64; it is only enabled for x86/x86_64.
 set(NearBranch OFF CACHE BOOL "" FORCE)
 set(DOBBY_GENERATE_SHARED OFF CACHE BOOL "" FORCE)
 set(BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
@@ -23,7 +22,7 @@ set(BUILD_TEST OFF CACHE BOOL "" FORCE)
 set(Plugin.SymbolResolver ON CACHE BOOL "" FORCE)
 add_subdirectory(${EXT}/Dobby dobby_build)
 
-# ---- DexBuilder (used by LSPlant to synthesize hook stub classes) ----
+# DexBuilder (used by LSPlant to synthesize hook stub classes).
 set(DEXBUILDER_SOURCES
         ${EXT}/DexBuilder/dex_builder.cc
         ${EXT}/DexBuilder/dex_helper.cc
@@ -37,11 +36,11 @@ set(DEXBUILDER_SOURCES
         ${EXT}/DexBuilder/slicer/sha1.cpp
 )
 
-# ---- xz-embedded (decompresses libart.so's .gnu_debugdata for internal ART symbols) ----
+# xz-embedded (decompresses libart.so's .gnu_debugdata for internal ART symbols).
 set(XZ_DIR ${EXT}/xz-embedded)
 set(XZ_SOURCES ${XZ_DIR}/xz_crc32.c ${XZ_DIR}/xz_crc64.c ${XZ_DIR}/xz_dec_lzma2.c ${XZ_DIR}/xz_dec_stream.c)
 
-# ---- LSPlant de-modularized amalgamation (single TU) ----
+# LSPlant single-translation-unit amalgamation.
 set(LSPLANT_AMALG ${EXT}/lsplant/generated/lsplant_amalg.cc)
 
 set(MODULE_SOURCES
@@ -75,8 +74,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
         ${XZ_DIR}/include
 )
 
-# NOTE: no -fvisibility=hidden: zygisk_module_entry (REGISTER_ZYGISK_MODULE) must stay
-# default-visible; exports.map then trims the dynamic symbol table to the entry points.
+# zygisk_module_entry must stay default-visible; exports.map trims the dynamic symbols.
 target_compile_options(${PROJECT_NAME} PRIVATE
         -Wno-invalid-offsetof
 )
@@ -86,8 +84,8 @@ find_library(LOG_LIB log)
 find_library(Z_LIB z)
 target_link_libraries(${PROJECT_NAME} PRIVATE dobby ${LOG_LIB} ${Z_LIB})
 
-# ReZygisk loads modules with its own minimal ELF loader (CSOLoader): it does not
-# understand DT_RELR packed relocations or TLS relocations, so keep plain RELA relocs.
+# ReZygisk/FolkZygisk load modules with a minimal ELF loader (CSOLoader) that does not
+# support DT_RELR or TLS relocations, so keep plain RELA relocations.
 target_link_options(${PROJECT_NAME} PRIVATE
         -Wl,--pack-dyn-relocs=none
         -Wl,-z,nopack-relative-relocs

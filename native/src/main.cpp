@@ -1,5 +1,5 @@
-// Zygisk module entry: initializes LSPlant in scope, then boots the ported Java hook logic
-// from an embedded dex (InMemoryDexClassLoader).
+// Zygisk entry point: initializes LSPlant in scoped processes and runs the
+// embedded hook dex (InMemoryDexClassLoader).
 #include <jni.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -41,9 +41,8 @@ long NowMs() {
     return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
 }
 
-// ---- scope (mirrors the original META-INF/xposed/scope.list) ----
-// Entries that have nothing to hook on a given Android version are skipped so those
-// processes never pay for LSPlant + the dex loader.
+// Processes in scope. Entries with nothing to hook on a given Android version are
+// excluded so those processes never load LSPlant or the dex.
 struct ScopeEntry {
     const char *name;
     int maxSdkExclusive;  // process is in scope only below this API level
@@ -169,8 +168,7 @@ bool ExemptHiddenApi(JNIEnv *env) {
 // Keep the dex class loader alive for the lifetime of the process.
 jobject g_moduleClassLoader = nullptr;
 
-// Loads the embedded dex and runs the ported hook logic. Returns false when
-// any critical step fails (caller records a compatibility failure).
+// Loads the embedded dex and runs the hook logic. Returns false on failure.
 bool StartModule(JNIEnv *env, const std::string &pkg, bool isSystemServer) {
     long startMs = NowMs();
     ExemptHiddenApi(env);

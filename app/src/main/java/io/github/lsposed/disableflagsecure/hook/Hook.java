@@ -3,9 +3,7 @@ package io.github.lsposed.disableflagsecure.hook;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Method;
 
-/**
- * Stand-in for the libxposed {@code XposedModule.hook(...)} builder API.
- */
+// Minimal hook builder backed by LSPlant.
 public final class Hook {
     private Hook() {
     }
@@ -28,7 +26,7 @@ public final class Hook {
             this.method = method;
         }
 
-        /** Compatibility no-op (libxposed hot-reload hook ids are gone in the Zygisk port). */
+        // Kept for compatibility with the original hook calls.
         public Builder setId(String id) {
             return this;
         }
