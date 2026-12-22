@@ -1,28 +1,26 @@
 package io.github.lsposed.disableflagsecure;
 
 import android.annotation.SuppressLint;
-import android.app.Activity;
-import android.app.AlertDialog;
+import android.content.pm.ApplicationInfo;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.util.Log;
-import android.util.Pair;
 import android.view.SurfaceControl;
 
-import androidx.annotation.NonNull;
 import androidx.annotation.RequiresApi;
 
 import java.lang.reflect.Executable;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
-import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
 
-import io.github.libxposed.api.XposedModule;
+import io.github.lsposed.disableflagsecure.hook.Hook;
+import io.github.lsposed.disableflagsecure.hook.Hooker;
 
 @SuppressLint({"PrivateApi", "BlockedPrivateApi"})
-public class DisableFlagSecure extends XposedModule {
+public class DisableFlagSecure {
     private static final String TAG = "DisableFlagSecure";
     private static final String SYSTEMUI = "com.android.systemui";
     private static final String OPLUS_APPPLATFORM = "com.oplus.appplatform";
@@ -31,19 +29,45 @@ public class DisableFlagSecure extends XposedModule {
     private static final String MIUI_SCREENSHOT = "com.miui.screenshot";
     private static final String OPLUS_SCREENRECORDER = "com.oplus.screenrecorder";
 
-    private static XposedModule module;
-    private Pair<String, ClassLoader> param;
-    private final Set<String> hookedIds = new HashSet<>();
+    private static final DisableFlagSecure INSTANCE = new DisableFlagSecure();
 
-    @Override
-    public void onModuleLoaded(@NonNull ModuleLoadedParam param) {
-        module = this;
+    /**
+     * Entry point called by the Zygisk loader after the embedded dex is loaded.
+     *
+     * @param processName    base process name (':'-suffixed part stripped)
+     * @param isSystemServer whether this process is system_server
+     */
+    public static void onProcessStart(String processName, boolean isSystemServer) {
+        try {
+            if (isSystemServer) {
+                INSTANCE.onSystemServerStarting();
+            } else {
+                INSTANCE.onAppStarting(processName);
+            }
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "bootstrap failed", t);
+        }
     }
 
-    @Override
-    public void onSystemServerStarting(@NonNull SystemServerStartingParam param) {
-        var classLoader = param.getClassLoader();
-        this.param = Pair.create("system", classLoader);
+    private void onSystemServerStarting() {
+        ClassLoader classLoader;
+        try {
+            // The system server class loader does not exist yet at this point:
+            // calling getOrCreateSystemServerClassLoader() early populates ZygoteInit's
+            // static cache, which handleSystemServerProcess() reuses afterwards.
+            Class<?> zygoteInit = Class.forName("com.android.internal.os.ZygoteInit");
+            var method = zygoteInit.getDeclaredMethod("getOrCreateSystemServerClassLoader");
+            method.setAccessible(true);
+            classLoader = (ClassLoader) method.invoke(null);
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "get system server class loader failed", t);
+            return;
+        }
+        if (classLoader == null) {
+            log(Log.ERROR, TAG, "system server class loader is null");
+            return;
+        }
+
         try {
             deoptimizeSystemServer(classLoader);
         } catch (Throwable t) {
@@ -51,6 +75,49 @@ public class DisableFlagSecure extends XposedModule {
         }
 
         hookSystemServer(classLoader);
+    }
+
+    private void onAppStarting(String processName) {
+        try {
+            Class<?> activityThreadClass = Class.forName("android.app.ActivityThread");
+            Class<?> appBindDataClass = Class.forName("android.app.ActivityThread$AppBindData");
+            var infoField = appBindDataClass.getDeclaredField("info");
+            infoField.setAccessible(true);
+            var appInfoField = appBindDataClass.getDeclaredField("appInfo");
+            appInfoField.setAccessible(true);
+            var handleBindApplication = activityThreadClass.getDeclaredMethod(
+                    "handleBindApplication", appBindDataClass);
+            handleBindApplication.setAccessible(true);
+
+            Hook.hook(handleBindApplication).intercept(chain -> {
+                var data = chain.getArg(0);
+                String packageName = processName;
+                ClassLoader classLoader = null;
+                try {
+                    var appInfo = (ApplicationInfo) appInfoField.get(data);
+                    if (appInfo != null && appInfo.packageName != null) {
+                        packageName = appInfo.packageName;
+                    }
+                    var loadedApk = infoField.get(data);
+                    if (loadedApk != null) {
+                        var getClassLoader = loadedApk.getClass().getMethod("getClassLoader");
+                        classLoader = (ClassLoader) getClassLoader.invoke(loadedApk);
+                    }
+                } catch (Throwable t) {
+                    log(Log.ERROR, TAG, "resolve app class loader failed", t);
+                }
+                if (classLoader != null) {
+                    try {
+                        hookPackage(packageName, classLoader);
+                    } catch (Throwable t) {
+                        log(Log.ERROR, TAG, "hook package failed", t);
+                    }
+                }
+                return chain.proceed();
+            });
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "hook handleBindApplication failed", t);
+        }
     }
 
     private void hookSystemServer(ClassLoader classLoader) {
@@ -61,6 +128,12 @@ public class DisableFlagSecure extends XposedModule {
             } catch (Throwable t) {
                 log(Log.ERROR, TAG, "hook WindowManagerService failed", t);
             }
+            try {
+                hookScreenRecordingCallbackController(classLoader);
+            } catch (ClassNotFoundException ignored) {
+            } catch (Throwable t) {
+                log(Log.ERROR, TAG, "hook ScreenRecordingCallbackController failed", t);
+            }
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -69,6 +142,16 @@ public class DisableFlagSecure extends XposedModule {
                 hookActivityTaskManagerService(classLoader);
             } catch (Throwable t) {
                 log(Log.ERROR, TAG, "hook ActivityTaskManagerService failed", t);
+            }
+            try {
+                hookActivityRecord(classLoader);
+            } catch (Throwable t) {
+                log(Log.ERROR, TAG, "hook ActivityRecord failed", t);
+            }
+            try {
+                hookNotifyScreenshotListeners(classLoader);
+            } catch (Throwable t) {
+                log(Log.ERROR, TAG, "hook notifyScreenshotListeners failed", t);
             }
 
             // Xiaomi HyperOS (U~Baklava)
@@ -146,17 +229,6 @@ public class DisableFlagSecure extends XposedModule {
         }
     }
 
-    @SuppressLint("PrivateApi")
-    @Override
-    public void onPackageReady(@NonNull PackageReadyParam param) {
-        if (!param.isFirstPackage()) return;
-
-        var classLoader = param.getClassLoader();
-        var packageName = param.getPackageName();
-        this.param = Pair.create(packageName, classLoader);
-        hookPackage(packageName, classLoader);
-    }
-
     private void hookPackage(String packageName, ClassLoader classLoader) {
         switch (packageName) {
             case OPLUS_SCREENSHOT:
@@ -218,41 +290,10 @@ public class DisableFlagSecure extends XposedModule {
                 }
                 break;
             default:
-                try {
-                    hookOnResume();
-                } catch (Throwable ignored) {
-                }
+                // NOTE: the original misuse dialog (hookOnResume) is gone in the Zygisk port;
+                // the scope is enforced natively in the module.
+                break;
         }
-    }
-
-    @Override
-    public boolean onHotReloading(@NonNull HotReloadingParam param) {
-        param.setSavedInstanceState(this.param);
-        return true;
-    }
-
-    @Override
-    public void onHotReloaded(@NonNull HotReloadedParam param) {
-        var isSystemServer = param.isSystemServer();
-        if (param.getSavedInstanceState() instanceof Pair<?, ?> pair
-                && pair.first instanceof String packageName
-                && pair.second instanceof ClassLoader classLoader) {
-            this.param = Pair.create(packageName, classLoader);
-            try {
-                if (isSystemServer) {
-                    hookSystemServer(classLoader);
-                } else {
-                    hookPackage(packageName, classLoader);
-                }
-            } catch (Throwable tr) {
-                log(Log.ERROR, TAG, "Hot reload failed", tr);
-            }
-        }
-        param.getOldHookHandles().forEach(h -> {
-            if (!hookedIds.contains(h.getId())) {
-                h.unhook();
-            }
-        });
     }
 
     private void deoptimizeSystemServer(ClassLoader classLoader) throws ClassNotFoundException {
@@ -289,37 +330,39 @@ public class DisableFlagSecure extends XposedModule {
                 .forEach(this::deoptimize);
     }
 
-    private void hookWindowState(ClassLoader classLoader) throws ClassNotFoundException, NoSuchMethodException {
-        var windowStateClazz = classLoader.loadClass("com.android.server.wm.WindowState");
-        var systemServerCl = windowStateClazz.getClassLoader();
-        var isSecureLockedMethod = windowStateClazz.getDeclaredMethod("isSecureLocked");
-        hookE(isSecureLockedMethod).intercept(chain -> {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                var walker = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
-                var match = walker.walk(frames -> frames
-                        .anyMatch(frame -> frame.getDeclaringClass() != null &&
-                                frame.getDeclaringClass().getClassLoader() == systemServerCl &&
-                                (frame.getMethodName().equals("setInitialSurfaceControlProperties") ||
-                                        frame.getMethodName().equals("createSurfaceLocked"))));
-                if (match) return chain.proceed();
-            } else {
-                var stackTrace = new Throwable().getStackTrace();
-                for (var frame : stackTrace) {
-                    var name = frame.getMethodName();
-                    try {
-                        if ((name.equals("setInitialSurfaceControlProperties") ||
-                                name.equals("createSurfaceLocked")) &&
-                                classLoader.loadClass(frame.getClassName()).getClassLoader() == systemServerCl) {
-                            return chain.proceed();
-                        }
-                    } catch (ClassNotFoundException ignored) {
-                    }
-                }
-            }
-            return false;
-        });
+    private void deoptimize(Method method) {
+        Hook.deoptimize(method);
     }
 
+    // Depth counter of "surface creation" frames on the current thread. isSecureLocked() is
+    // called very often (every window, every layout pass), so instead of walking the stack
+    // to see whether we are inside surface creation, the (rare) creation methods set this.
+    private static final ThreadLocal<int[]> SURFACE_CREATION = ThreadLocal.withInitial(() -> new int[1]);
+
+    private void hookWindowState(ClassLoader classLoader) throws ClassNotFoundException, NoSuchMethodException {
+        var windowStateClazz = classLoader.loadClass("com.android.server.wm.WindowState");
+
+        Hooker creationMarker = chain -> {
+            int[] depth = SURFACE_CREATION.get();
+            depth[0]++;
+            try {
+                return chain.proceed();
+            } finally {
+                depth[0]--;
+            }
+        };
+        // Both are optional across Android versions; whichever exists marks creation.
+        try {
+            hookMethods(classLoader.loadClass("com.android.server.wm.WindowStateAnimator"),
+                    creationMarker, "createSurfaceLocked");
+        } catch (ClassNotFoundException ignored) {
+        }
+        hookMethods(windowStateClazz, creationMarker, "setInitialSurfaceControlProperties");
+
+        var isSecureLockedMethod = windowStateClazz.getDeclaredMethod("isSecureLocked");
+        hookE(isSecureLockedMethod).intercept(chain ->
+                SURFACE_CREATION.get()[0] > 0 ? chain.proceed() : false);
+    }
     private void hookScreenCapture(ClassLoader classLoader) throws ClassNotFoundException, NoSuchFieldException {
         Class<?> screenCaptureClazz;
         Class<?> captureArgsClazz;
@@ -346,7 +389,7 @@ public class DisableFlagSecure extends XposedModule {
                     captureSecureLayersField.set(captureArgs, true);
                 }
             } catch (IllegalAccessException t) {
-                module.log(Log.ERROR, TAG, "ScreenCaptureHooker failed", t);
+                log(Log.ERROR, TAG, "ScreenCaptureHooker failed", t);
             }
             return chain.proceed();
         };
@@ -400,7 +443,7 @@ public class DisableFlagSecure extends XposedModule {
                     return chain.proceed(args);
                 }
             }
-            module.log(Log.WARN, TAG, "flag not found in CreateVirtualDisplayLockedHooker");
+            log(Log.WARN, TAG, "flag not found in CreateVirtualDisplayLockedHooker");
             return chain.proceed();
         }, "createVirtualDisplayLocked");
     }
@@ -420,6 +463,54 @@ public class DisableFlagSecure extends XposedModule {
         var iScreenRecordingCallbackClazz = classLoader.loadClass("android.window.IScreenRecordingCallback");
         var method = windowManagerServiceClazz.getDeclaredMethod("registerScreenRecordingCallback", iScreenRecordingCallbackClazz);
         hookE(method).intercept(chain -> false);
+    }
+
+    /**
+     * Screenshot detection choke points inside {@code ActivityRecord} (U~Baklava).
+     *
+     * <p>{@code registerCaptureObserver} stores the app's {@code IScreenCaptureObserver}
+     * in {@code mCaptureCallbacks}; {@code reportScreenCaptured} is the single funnel
+     * every dispatch path goes through ({@code WindowManagerService#notifyScreenshotListeners}
+     * and anything OEM-specific that iterates visible activities). No-op'ing both means
+     * no observer is ever stored and no observer is ever notified, regardless of which
+     * caller triggers a screenshot.
+     */
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private void hookActivityRecord(ClassLoader classLoader) throws ClassNotFoundException, NoSuchMethodException {
+        var activityRecordClazz = classLoader.loadClass("com.android.server.wm.ActivityRecord");
+        var iScreenCaptureObserverClazz = classLoader.loadClass("android.app.IScreenCaptureObserver");
+        var register = activityRecordClazz.getDeclaredMethod("registerCaptureObserver", iScreenCaptureObserverClazz);
+        hookE(register).intercept(chain -> null);
+        var report = activityRecordClazz.getDeclaredMethod("reportScreenCaptured");
+        hookE(report).intercept(chain -> null);
+    }
+
+    /**
+     * {@code IWindowManager#notifyScreenshotListeners(int)} is invoked by SystemUI after a
+     * hardware-chord screenshot; it dispatches {@code reportScreenCaptured} to every visible
+     * registered activity and returns their component names for SystemUI's
+     * "screenshot detected" notice. Returning an empty list skips both the dispatch
+     * and the notice (SystemUI renders nothing for an empty list).
+     */
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private void hookNotifyScreenshotListeners(ClassLoader classLoader) throws ClassNotFoundException, NoSuchMethodException {
+        var windowManagerServiceClazz = classLoader.loadClass("com.android.server.wm.WindowManagerService");
+        var method = windowManagerServiceClazz.getDeclaredMethod("notifyScreenshotListeners", int.class);
+        hookE(method).intercept(chain -> new ArrayList<>());
+    }
+
+    /**
+     * Screen-recording detection controller (V~Baklava): {@code register} stores the app's
+     * {@code IScreenRecordingCallback} (also reached when the WMS-level hook is bypassed by
+     * an OEM path), and {@code dispatchCallbacks} is the single funnel for
+     * on/off/visibility notifications. No-op'ing both keeps apps blind even if a callback
+     * slips through registration.
+     */
+    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
+    private void hookScreenRecordingCallbackController(ClassLoader classLoader) throws ClassNotFoundException {
+        var controllerClazz = classLoader.loadClass("com.android.server.wm.ScreenRecordingCallbackController");
+        hookMethods(controllerClazz, chain -> false, "register");
+        hookMethods(controllerClazz, chain -> null, "dispatchCallbacks");
     }
 
     private void hookActivityManagerService(ClassLoader classLoader) throws ClassNotFoundException, NoSuchMethodException {
@@ -484,16 +575,8 @@ public class DisableFlagSecure extends XposedModule {
                 .forEach(method -> hookE(method).intercept(hooker));
     }
 
-    private HookBuilder hookE(Executable executable) {
-        var builder = hook(executable);
-
-        if (getApiVersion() >= 102) {
-            var id = executable.toGenericString();
-            builder.setId(id);
-            hookedIds.add(id);
-        }
-
-        return builder;
+    private Hook.Builder hookE(Executable executable) {
+        return Hook.hook(executable);
     }
 
     private void hookOplusHardwareBuffer(ClassLoader classLoader) throws ClassNotFoundException, NoSuchMethodException {
@@ -518,17 +601,12 @@ public class DisableFlagSecure extends XposedModule {
         });
     }
 
-    private void hookOnResume() throws NoSuchMethodException {
-        var method = Activity.class.getDeclaredMethod("onResume");
-        hookE(method).intercept(chain -> {
-            var activity = (Activity) chain.getThisObject();
-            new AlertDialog.Builder(activity)
-                    .setTitle("Enable Screenshot")
-                    .setMessage("Incorrect module usage, remove this app from scope.")
-                    .setCancelable(false)
-                    .setPositiveButton("OK", (dialog, which) -> System.exit(0))
-                    .show();
-            return chain.proceed();
-        });
+    private static void log(int priority, String tag, String message) {
+        Log.println(priority, tag, message);
+    }
+
+    private static void log(int priority, String tag, String message, Throwable t) {
+        Log.println(priority, tag, message + ": " + t);
+        Log.println(priority, tag, Log.getStackTraceString(t));
     }
 }
