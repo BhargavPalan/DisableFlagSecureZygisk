@@ -13,13 +13,14 @@ This is a **Zygisk** port: it runs as a native Zygisk module (LSPlant + Dobby) a
 ## Requirements
 A root solution with Zygisk support:
 - **KernelSU** + [ZygiskNext](https://github.com/Dr-TSNG/ZygiskNext) (or [ReZygisk](https://github.com/PerformanC/ReZygisk))
+- **FinaSU** with its built-in **FolkZygisk** enabled (or an external provider such as ReZygisk/ZygiskNext)
 - **Magisk** with the built-in Zygisk enabled (or ReZygisk)
 - **APatch** + ZygiskNext
 
 LSPosed is **not** needed and must not be required.
 
 ## Usage
-1. Flash the module zip in your root manager (KernelSU/Magisk/APatch)
+1. Flash the module zip in your root manager (KernelSU/FinaSU/Magisk/APatch)
 2. Reboot
 3. Done — the module hooks the fixed scope automatically (`system`, SystemUI, MIUI/OPlus/OneUI screenshot apps)
 
@@ -59,10 +60,10 @@ Not covered: apps polling the media store / file observers for new images in the
 
 ## Safety: pre-requisites, compatibility & bootloop protection
 
-**Install-time pre-requirement checks** (`customize.sh`, runs in Magisk/KernelSU/APatch):
+**Install-time pre-requirement checks** (`customize.sh`, runs in Magisk/KernelSU/FinaSU/APatch):
 - Android 12 (API 31)+ required (warns when the API is above the tested 37)
 - device ABI must be one of the shipped ones (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) and present in the package
-- Zygisk must actually be available — Magisk with Zygisk enabled, or an installed ZygiskNext/ReZygisk module on KernelSU/APatch; the install aborts with instructions otherwise
+- Zygisk must actually be available — Magisk with Zygisk enabled, FinaSU's built-in FolkZygisk enabled in the FinaSU Manager, or an installed external provider module (ZygiskNext, ReZygisk, NeoZygisk, BreZygisk, OnyxZygisk, YukiZygisk, ShirokoZygisk, ZLoader) on KernelSU/FinaSU/APatch; the install aborts with instructions otherwise. If both FinaSU's FolkZygisk and an external provider are present, FinaSU lets the external provider win and the installer reports that
 - reinstalling always clears the safety state (re-install = recovery from safe mode)
 
 **Runtime compatibility checks** (before anything is hooked):
@@ -106,11 +107,11 @@ The module is built to stay out of the way:
 - **Memory:** ART's internal symbols are read on demand from the xz-compressed `.gnu_debugdata` of
   `libart.so` and freed right after LSPlant initialises (nothing is indexed or kept).
 - **Size:** `-Os` + thin LTO + `--gc-sections` + a one-symbol export table; the zip is ~0.8 MB.
-- **Loader-friendly:** no RELR/TLS relocations, so it also loads under ReZygisk/BreZygisk's custom
-  ELF loader (not just the system linker).
+- **Loader-friendly:** no RELR/TLS relocations, so it also loads under ReZygisk/BreZygisk/FolkZygisk's
+  custom ELF loader (not just the system linker).
 
 ## Action button
-In KernelSU/APatch/Magisk, tap the module's **Action** button for a read-only health report
+In KernelSU/FinaSU/APatch/Magisk, tap the module's **Action** button for a read-only health report
 (active / safe mode, failed-boot counters, recent module log lines).
 
 ## Load report
