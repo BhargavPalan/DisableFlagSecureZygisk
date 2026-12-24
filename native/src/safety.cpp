@@ -152,6 +152,7 @@ void Reconcile(const State &s) {
     // though sys.boot_completed stays 1 after a soft reboot.
     if (Trimmed(ReadFile(BadPath(s))) == CurrentBootId()) return;
     Unlink(pending);
+    Unlink(Join(s.dir, ".dfs_boot_count"));
     if (s.fail != 0) WriteInt(FailPath(s), 0);
 }
 
@@ -201,6 +202,7 @@ void ClearPendingBestEffort(const std::string &dir) {
     if (s.safe) return;
     if (Trimmed(ReadFile(BadPath(s))) == CurrentBootId()) return;
     Unlink(PendingPath(s));
+    Unlink(Join(s.dir, ".dfs_boot_count"));
     if (s.fail != 0) WriteInt(FailPath(s), 0);
 }
 

@@ -175,10 +175,14 @@ ui_print "- Root solution: $root_solution"
 ######################
 # Reinstalling must always start from a clean slate (recovering from safe mode).
 rm -f "$MODPATH/.dfs_pending" "$MODPATH/.dfs_bad" "$MODPATH/.dfs_fail" \
-      "$MODPATH/.dfs_compat" "$MODPATH/.dfs_safe" "$MODPATH/disable"
+      "$MODPATH/.dfs_compat" "$MODPATH/.dfs_safe" "$MODPATH/.dfs_boot_count" \
+      "$MODPATH/.dfs_guard.log" "$MODPATH/disable"
+[ -f "$MODPATH/post-fs-data.sh" ] && chmod 755 "$MODPATH/post-fs-data.sh"
+[ -f "$MODPATH/service.sh" ] && chmod 755 "$MODPATH/service.sh"
 if [ "$MODPATH" != "$LIVE_DIR" ] && [ -d "$LIVE_DIR" ]; then
   rm -f "$LIVE_DIR/.dfs_pending" "$LIVE_DIR/.dfs_bad" "$LIVE_DIR/.dfs_fail" \
-        "$LIVE_DIR/.dfs_compat" "$LIVE_DIR/.dfs_safe" "$LIVE_DIR/disable"
+        "$LIVE_DIR/.dfs_compat" "$LIVE_DIR/.dfs_safe" "$LIVE_DIR/.dfs_boot_count" \
+        "$LIVE_DIR/.dfs_guard.log" "$LIVE_DIR/disable"
 fi
 
 ui_print "- All checks passed"

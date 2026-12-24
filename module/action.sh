@@ -10,6 +10,7 @@ else
   echo "State : active"
 fi
 [ -f "$MODDIR/.dfs_fail" ] && echo "Failed boots : $(cat "$MODDIR/.dfs_fail")"
+[ -f "$MODDIR/.dfs_boot_count" ] && echo "Boot attempts: $(cat "$MODDIR/.dfs_boot_count")"
 [ -f "$MODDIR/.dfs_compat" ] && echo "Compat errors: $(cat "$MODDIR/.dfs_compat")"
 echo "Android API  : $(getprop ro.build.version.sdk)"
 echo

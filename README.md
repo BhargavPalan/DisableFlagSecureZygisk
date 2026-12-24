@@ -70,14 +70,16 @@ State files live in `/data/adb/modules/disableflagsecure/`:
 | `.dfs_bad` | system_server restarted during this boot |
 | `.dfs_fail` | consecutive failed boots / framework crashes |
 | `.dfs_compat` | consecutive compatibility failures |
+| `.dfs_boot_count` | root-level count of boots that never reached `boot_completed` |
 | `.dfs_safe` + `disable` | safe mode: the module stays inert |
 
-A pending marker that survives until the next `system_server` start counts as a failed boot.
-After three failed boots or three compatibility failures the module writes `.dfs_safe` and
-`disable`.
+There are two guards: the native state machine inside `system_server`, and a root-level
+`post-fs-data.sh` counter that disables the module after three incomplete boots even if the
+module hangs before `system_server` can run. A successful boot clears the counter via
+`service.sh`.
 
 Recovery: reinstall the module zip, or delete `disable`, `.dfs_safe`, `.dfs_fail`,
-`.dfs_compat`, `.dfs_pending` and `.dfs_bad` from the module directory.
+`.dfs_compat`, `.dfs_pending`, `.dfs_bad` and `.dfs_boot_count` from the module directory.
 
 ## Diagnostics
 
@@ -107,14 +109,14 @@ gradlew.bat :app:buildModule
 ```
 
 Output: `app/build/outputs/zygisk/DisableFlagSecure-<version>.zip` (for example
-`DisableFlagSecure-5.0.2.zip`). Flash that zip in your root manager and reboot. No APK is built.
+`DisableFlagSecure-5.0.3.zip`). Flash that zip in your root manager and reboot. No APK is built.
 
 The build compiles the Java sources with `javac`, converts them to dex with `d8`, embeds the dex
 in C++, and cross-compiles the native library with CMake/Ninja for `arm64-v8a`, `armeabi-v7a`,
 `x86` and `x86_64`.
 
 Releases are tag-driven: bump `moduleVersionName` in `app/build.gradle` (the version code is
-derived from it), commit, then push a matching tag (for example `v5.0.2`). CI verifies the tag
+derived from it), commit, then push a matching tag (for example `v5.0.3`). CI verifies the tag
 matches `module.prop` and publishes the module zip as a GitHub release.
 
 Native sources live in `native/`:

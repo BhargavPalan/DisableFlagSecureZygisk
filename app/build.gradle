@@ -2,7 +2,7 @@ plugins {
     id 'com.android.application'
 }
 
-def moduleVersionName = '5.0.2'
+def moduleVersionName = '5.0.3'
 // 5.0.2 -> 50002
 def moduleVersionCode = moduleVersionName.tokenize('.').collect { it.toInteger() }.inject(0) { acc, v -> acc * 100 + v }
 def moduleAuthor = 'BhargavPalan'
@@ -279,6 +279,8 @@ description=Enable screenshots and screen recording in apps that normally block 
             add('sepolicy.rule', rootProject.file('module/sepolicy.rule').bytes)
             add('action.sh', rootProject.file('module/action.sh').bytes)
             add('loadreport.sh', rootProject.file('module/loadreport.sh').bytes)
+            add('post-fs-data.sh', rootProject.file('module/post-fs-data.sh').bytes)
+            add('service.sh', rootProject.file('module/service.sh').bytes)
             abis.each { abi ->
                 def so = new File(zygiskWorkDir, "native/${abi}/libdisableflagsecure.so")
                 if (!so.isFile()) {
